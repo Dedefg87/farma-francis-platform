@@ -79,6 +79,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { MessageMedia } from "@/components/shared/MessageMedia";
+import { TodayDivider, firstMessageTodayId } from "@/components/TodayDivider";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   Dialog,
@@ -562,6 +563,11 @@ export default function AgentMessages() {
     const query = messageSearchQuery.toLowerCase();
     return messages.filter(msg => msg.content?.toLowerCase().includes(query));
   }, [messages, messageSearchQuery]);
+
+  // [FEAT] Linha divisória acima da primeira mensagem de hoje ("mensagem de hoje")
+  const firstTodayMessageId = useMemo(() => {
+    return firstMessageTodayId(filteredMessages as any);
+  }, [filteredMessages]);
 
   // [FIX] Primeira mensagem nao lida: ancora a rolagem ao abrir a conversa
   const firstUnreadMessageId = useMemo(() => {
@@ -1765,8 +1771,10 @@ export default function AgentMessages() {
                   </div>
                 ) : filteredMessages && filteredMessages.length > 0 ? (
                   filteredMessages.map(msg => (
+                    <React.Fragment key={msg.id}>
+                      {/* [FEAT] linha fina acima da primeira mensagem de hoje */}
+                      {firstTodayMessageId === msg.id ? <TodayDivider /> : null}
                     <div
-                      key={msg.id}
                       id={firstUnreadMessageId === msg.id ? "first-unread-anchor" : undefined}
                       className={`group flex ${msg.senderType === "agent" ? "justify-end" : "justify-start"} cursor-pointer`}
                       onClick={() => {
@@ -1961,6 +1969,7 @@ export default function AgentMessages() {
                         </span>
                       </div>
                     </div>
+                    </React.Fragment>
                   ))
                 ) : messageSearchQuery ? (
                   <div className="text-center text-gray-500">

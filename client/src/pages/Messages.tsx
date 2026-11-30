@@ -49,7 +49,7 @@ import {
 
 
 } from "lucide-react";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, Fragment } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
@@ -57,6 +57,7 @@ import { renderContentWithLinks } from "@/utils/text-format";
 import { SoundSelector } from "@/components/SoundSelector";
 import { PDFPreview } from "@/components/PDFPreview";
 import { MessageMedia } from "@/components/shared/MessageMedia";
+import { TodayDivider, firstMessageTodayId } from "@/components/TodayDivider";
 
 export default function Messages() {
   const { user, isAdmin } = useAuth();
@@ -101,6 +102,9 @@ export default function Messages() {
       { conversation_id: Number(selectedConversation || 0) },
       { enabled: selectedConversation !== null }
     );
+
+  // [FEAT] id da primeira mensagem de hoje (linha divisória "mensagem de hoje")
+  const firstTodayMessageId = firstMessageTodayId(messages as any);
 
   // ✅ Hooks: reações locais (página /messages é somente leitura)
 
@@ -900,8 +904,10 @@ export default function Messages() {
                           </div>
                         ) : (
                           messages?.map(msg => (
+                            <Fragment key={msg.id}>
+                              {/* [FEAT] linha fina acima da primeira mensagem de hoje */}
+                              {firstTodayMessageId === msg.id ? <TodayDivider /> : null}
                             <div
-                              key={msg.id}
                               className={`flex ${msg.senderType === "agent" ? "justify-end" : "justify-start"}`}
                             >
                               <div
@@ -993,6 +999,7 @@ export default function Messages() {
                                 </div>
                               </div>
                             </div>
+                            </Fragment>
                           ))
                         )}
                       </div>
