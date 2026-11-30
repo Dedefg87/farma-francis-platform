@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { protectedProcedure, adminProcedure, router } from './_core/trpc.js';
 import { getDb } from './db.js';
 import { users as dbUsers, employees as dbEmployees } from '../drizzle/schema.js';
-import { eq, or, like, desc, leftJoin, sql } from 'drizzle-orm';
+import { eq, or, like, desc, leftJoin, sql, inArray } from 'drizzle-orm';
 import * as bcrypt from 'bcrypt';
 
 export const employeesRouter = router({
@@ -244,6 +244,75 @@ export const employeesRouter = router({
       }
 
       return { success: true, message: 'Funcionário atualizado com sucesso' };
+    }),
+
+  /**
+   * [REMOTE-LOGOUT] Quem está logado no momento (conectado ao SSE agora).
+   */
+  loggedIn: adminProcedure
+    .query(async () => {
+      const db = await getDb();
+      if (!db) return [];
+      const { sseManager } = await import('./_core/sse.js');
+      const connected = sseManager.getConnectedUsers()
+        .map((id) => Number(id))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      if (connected.length === 0) return [];
+      const ids = [...new Set(connected)];
+      const rows = await db.select({
+        id: dbUsers.id,
+        username: dbUsers.name,
+        displayName: dbUsers.displayName,
+        role: dbUsers.role,
+        lastSignedIn: dbUsers.lastSignedIn,
+      }).from(dbUsers).where(inArray(dbUsers.id, ids));
+      return rows.map(r => ({
+        userId: Number(r.id),
+        username: r.username || '',
+        displayName: r.displayName || r.username || '',
+        role: r.role || 'user',
+        lastSignedIn: r.lastSignedIn ? new Date(r.lastSignedIn).toISOString() : null,
+      })).sort((a, b) => a.displayName.localeCompare(b.displayName));
+    }),
+
+  /**
+   * [REMOTE-LOGOUT] Admin desloga um usuário remotamente.
+   * - invalida tokens JWT emitidos antes (token_version++)
+   * - encerra conexões SSE (para de receber roteamento de conversas)
+   * - libera conversas atribuídas ao usuário (volta para a fila)
+   * - notifica o app do usuário via SSE para limpar login
+   */
+  forceLogout: adminProcedure
+    .input(z.object({ userId: z.number() }))
+    .output(z.object({ success: z.boolean(), message: z.string() }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new Error('Database not available');
+      const userId = Number(input.userId);
+
+      const [target] = await db.select().from(dbUsers).where(eq(dbUsers.id, userId)).limit(1);
+      if (!target) throw new Error('Funcionário não encontrado');
+
+      // incrementar token_version -> invalida tokens emitidos antes
+      // + resetar lastSignedIn para sair de "conectado/logado" (filtro de 30min)
+      await db.update(dbUsers)
+        .set({ tokenVersion: sql`${dbUsers.tokenVersion} + 1`, lastSignedIn: new Date(0), updatedAt: new Date() })
+        .where(eq(dbUsers.id, userId));
+
+      // liberar conversas atribuídas ao usuário (volta para fila)
+      try {
+        await db.execute(sql`UPDATE conversations SET assigned_to = NULL, status = 'open' WHERE assigned_to = ${userId} AND status IN ('open','assigned')`);
+      } catch (e) { console.error('[forceLogout] Erro ao liberar conversas:', (e as Error)?.message || e); }
+
+      // notificar + derrubar SSE
+      const { sseManager } = await import('./_core/sse.js');
+      try {
+        sseManager.emitToUser(String(userId), { type: 'auth:force-logout', data: { by: ctx.user?.id ?? null }, timestamp: Date.now() });
+      } catch (e) {}
+      sseManager.disconnectUser(String(userId));
+
+      console.log(`[REMOTE-LOGOUT] admin ${ctx.user?.id ?? '?'} deslogou user ${userId}`);
+      return { success: true, message: 'Usuário deslogado remotamente' };
     }),
 
   delete: adminProcedure

@@ -13,7 +13,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { trpc } from "@/lib/trpc";
-import { Plus, Search, Mail, Phone, Briefcase, Trash2, Pencil } from "lucide-react";
+import { Plus, Search, Mail, Phone, Briefcase, Trash2, Pencil, LogOut } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import {
@@ -85,6 +85,27 @@ export default function Employees() {
   });
 
   const utils = trpc.useUtils();
+
+  // [REMOTE-LOGOUT] quem está logado no momento + deslogar remotamente
+  const { data: loggedInUsers } = trpc.employees.loggedIn.useQuery(undefined, {
+    refetchInterval: 15000,
+  });
+
+  const forceLogout = trpc.employees.forceLogout.useMutation({
+    onSuccess: () => {
+      toast.success("Usuário deslogado remotamente!");
+      utils.employees.loggedIn.invalidate();
+    },
+    onError: (error) => {
+      toast.error(`Erro ao deslogar: ${error.message}`);
+    },
+  });
+
+  const handleForceLogout = (userId: number, userName: string) => {
+    if (window.confirm(`Deslogar ${userName} remotamente? As conversas atribuídas a ele voltam para a fila.`)) {
+      forceLogout.mutate({ userId });
+    }
+  };
 
   const createEmployee = trpc.employees.create.useMutation({
     onSuccess: () => {
@@ -577,6 +598,48 @@ export default function Employees() {
             </CardContent>
           </Card>
         </div>
+
+        {/* [REMOTE-LOGOUT] Logados agora + deslogar remotamente */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium text-gray-600 flex items-center gap-2">
+              <span className="inline-block w-2 h-2 rounded-full bg-green-500" />
+              Logados agora ({loggedInUsers?.length ?? 0})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Quem está com o app conectado no momento. Conversas só são roteadas para quem está logado.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {!loggedInUsers || loggedInUsers.length === 0 ? (
+              <p className="text-sm text-gray-400">Ninguém logado no momento.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {loggedInUsers.map((u) => (
+                  <div key={u.userId} className="flex items-center gap-2 border rounded-lg px-3 py-2 bg-white">
+                    <span className="inline-block w-2 h-2 rounded-full bg-green-500" />
+                    <Avatar className="h-6 w-6">
+                      <AvatarFallback className="bg-indigo-600 text-white text-[10px]">{getUserInitials(u.displayName)}</AvatarFallback>
+                    </Avatar>
+                    <span className="text-sm font-medium">{u.displayName}</span>
+                    <Badge className={getRoleColor(u.role)}>{u.role === 'admin' ? 'Admin' : 'Usuário'}</Badge>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 h-7 px-2"
+                      disabled={forceLogout.isPending}
+                      onClick={() => handleForceLogout(u.userId, u.displayName)}
+                      title="Deslogar usuário remotamente"
+                    >
+                      <LogOut className="h-3.5 w-3.5 mr-1" />
+                      Deslogar
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         <Card>
           <CardHeader>

@@ -79,6 +79,20 @@ class SseManager extends EventEmitter {
     return Array.from(this.clients.keys());
   }
 
+  /**
+   * [REMOTE-LOGOUT] Encerra todas as conexões SSE de um usuário
+   * (remove dos "conectados agora", então para de receber roteamento).
+   */
+  disconnectUser(userId: string): void {
+    const set = this.clients.get(userId);
+    if (!set) return;
+    for (const res of Array.from(set)) {
+      try { (res as any).end(); } catch (e) {}
+    }
+    this.clients.delete(userId);
+    console.log(`[SSE] User ${userId} disconnected remotely. Connected: ${this.getConnectedUsers().join(", ")}`);
+  }
+
   getClientCount(): number {
     return this.clients.size;
   }

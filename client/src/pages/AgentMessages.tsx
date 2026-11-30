@@ -270,6 +270,24 @@ export default function AgentMessages() {
           try {
             const data = JSON.parse(event.data);
 
+            // [REMOTE-LOGOUT] admin deslogou este usuário remotamente
+            if (data.type === "auth:force-logout") {
+              try {
+                localStorage.removeItem("jti");
+                localStorage.removeItem("auth-token");
+                sessionStorage.removeItem("auth-token");
+              } catch (e) {}
+              try {
+                document.cookie = "jti=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+                document.cookie = "authToken=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+                document.cookie = "session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+              } catch (e) {}
+              try { eventSource?.close(); } catch (e) {}
+              clearTimeout(reconnectTimeout);
+              window.location.href = "/login";
+              return;
+            }
+
             if (
               data.type === "message:new" ||
               data.type === "MESSAGE_NEW" ||

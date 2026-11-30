@@ -14,6 +14,7 @@ export default function createSSERouter(): Router {
   const sseAuth = async (req: unknown, res: unknown, next: () => void) => {
     try {
       let userId: number | null = null;
+      let tokenVersion = 0;
 
       // Primeiro tentar JWT token do header Authorization
       const authHeader = req.headers.authorization || req.headers.Authorization;
@@ -23,6 +24,7 @@ export default function createSSERouter(): Router {
         try {
           const decoded = jwt.verify(token, JWT_SECRET) as any;
           userId = decoded.id;
+          tokenVersion = Number(decoded.tokenVersion ?? 0) || 0;
         } catch (jwtError) {
           console.log("[SSE Auth] JWT token invalid, trying cookies");
         }
@@ -51,6 +53,7 @@ export default function createSSERouter(): Router {
           try {
             const decoded = jwt.verify(tokenCookie, JWT_SECRET) as any;
             userId = decoded.id;
+            tokenVersion = Number(decoded.tokenVersion ?? 0) || 0;
           } catch (tokenError) {
             console.log("[SSE Auth] Auth token cookie invalid");
           }
@@ -67,6 +70,12 @@ export default function createSSERouter(): Router {
       const user = userRows[0];
       if (!user) {
         res.status(401).json({ error: "User not found" });
+        return;
+      }
+
+      // [REMOTE-LOGOUT] token invalidado por logout remoto?
+      if (tokenVersion < (Number((user as any).tokenVersion ?? 0) || 0)) {
+        res.status(401).json({ error: "Token invalidated" });
         return;
       }
 
