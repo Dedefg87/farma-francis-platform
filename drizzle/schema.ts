@@ -878,6 +878,8 @@ export const quickReplies = mysqlTable("quick_replies", {
     .notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  // ordem manual (drag & drop); menor = primeiro
+  sortOrder: int("sort_order").default(0).notNull(),
 });
 
 export type QuickReply = typeof quickReplies.$inferSelect;

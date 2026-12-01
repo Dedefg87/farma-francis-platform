@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,7 +21,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
-import { Plus, Pencil, Trash2, Search } from 'lucide-react';
+import { Plus, Pencil, Trash2, Search, GripVertical } from 'lucide-react';
 import FarmaDashboardLayout from "@/components/FarmaDashboardLayout";
 
 interface QuickReply {
@@ -32,6 +32,7 @@ interface QuickReply {
   createdBy: number;
   createdAt: Date;
   updatedAt: Date;
+  sortOrder?: number;
 }
 
 export default function QuickRepliesManagement() {
@@ -52,6 +53,54 @@ export default function QuickRepliesManagement() {
   const createMutation = trpc.quickReplies.create.useMutation();
   const updateMutation = trpc.quickReplies.update.useMutation();
   const deleteMutation = trpc.quickReplies.delete.useMutation();
+
+  // [DRAG&DROP] reordenar respostas rapidas
+  const reorderMutation = trpc.quickReplies.reorder.useMutation({
+    onError: (error) => {
+      toast({ title: 'Erro', description: `Não foi possível salvar a ordem: ${error.message}`, variant: 'destructive' });
+      refetch();
+    },
+  });
+
+  const [orderedReplies, setOrderedReplies] = useState<QuickReply[]>([]);
+  const [draggedId, setDraggedId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (replies) setOrderedReplies([...replies]);
+  }, [replies]);
+
+  const dndEnabled = !searchQuery.trim();
+
+  const applyReorder = (fromId: number, toId: number) => {
+    if (fromId === toId) return;
+    const arr = [...orderedReplies];
+    const fi = arr.findIndex((r) => r.id === fromId);
+    const ti = arr.findIndex((r) => r.id === toId);
+    if (fi < 0 || ti < 0) return;
+    const [moved] = arr.splice(fi, 1);
+    arr.splice(ti, 0, moved);
+    setOrderedReplies(arr);
+    reorderMutation.mutate({ orderedIds: arr.map((r) => r.id) });
+  };
+
+  const handleDragStart = (e: React.DragEvent, id: number) => {
+    setDraggedId(id);
+    try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id)); } catch {}
+  };
+  const handleDragOver = (e: React.DragEvent, id: number) => {
+    if (!dndEnabled) return;
+    e.preventDefault();
+    if (draggedId != null && id !== draggedId) setDragOverId(id);
+  };
+  const handleDrop = (e: React.DragEvent, targetId: number) => {
+    e.preventDefault();
+    const from = draggedId;
+    setDraggedId(null);
+    setDragOverId(null);
+    if (from != null && dndEnabled) applyReorder(from, targetId);
+  };
+  const handleDragEnd = () => { setDraggedId(null); setDragOverId(null); };
 
   const handleOpenDialog = (reply?: QuickReply) => {
     if (reply) {
@@ -190,6 +239,7 @@ export default function QuickRepliesManagement() {
         <Table>
           <TableHeader>
             <TableRow>
+              {dndEnabled ? <TableHead className="w-10" title="Segure e arraste para reordenar">Ordem</TableHead> : null}
               <TableHead>Título</TableHead>
               <TableHead>Conteúdo</TableHead>
               <TableHead>Categoria</TableHead>
@@ -197,9 +247,30 @@ export default function QuickRepliesManagement() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {replies && replies.length > 0 ? (
-              replies.map((reply) => (
-                <TableRow key={reply.id}>
+            {orderedReplies && orderedReplies.length > 0 ? (
+              orderedReplies.map((reply) => (
+                <TableRow
+                  key={reply.id}
+                  onDragOver={(e) => handleDragOver(e, reply.id)}
+                  onDrop={(e) => handleDrop(e, reply.id)}
+                  onDragLeave={() => setDragOverId(null)}
+                  className={`${dragOverId === reply.id ? 'bg-indigo-50 ring-1 ring-indigo-300' : ''} ${draggedId === reply.id ? 'opacity-50' : ''}`}
+                >
+                  {dndEnabled ? (
+                    <TableCell className="w-10">
+                      <button
+                        type="button"
+                        draggable
+                        aria-label="Arrastar para reordenar"
+                        title="Segure e arraste para cima ou para baixo"
+                        onDragStart={(e) => handleDragStart(e, reply.id)}
+                        onDragEnd={handleDragEnd}
+                        className="cursor-grab active:cursor-grabbing touch-none p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 select-none"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </button>
+                    </TableCell>
+                  ) : null}
                   <TableCell className="font-medium">{reply.title}</TableCell>
                   <TableCell className="max-w-md truncate">
                     {reply.content}
@@ -236,7 +307,7 @@ export default function QuickRepliesManagement() {
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-8 text-gray-500">
+                <TableCell colSpan={dndEnabled ? 5 : 4} className="text-center py-8 text-gray-500">
                   Nenhuma resposta rápida encontrada
                 </TableCell>
               </TableRow>

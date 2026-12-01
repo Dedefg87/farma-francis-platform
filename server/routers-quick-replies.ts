@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { router, protectedProcedure } from './_core/trpc';
 import { getDb } from './db';
 import { quickReplies } from '../drizzle/schema';
-import { eq, like, or, desc } from 'drizzle-orm';
+import { eq, like, or, and, desc, asc } from 'drizzle-orm';
 
 export const quickRepliesRouter = router({
   // Listar todas as respostas rápidas
@@ -17,24 +17,60 @@ export const quickRepliesRouter = router({
       const db = await getDb();
       if (!db) throw new Error('Database not available');
 
-      let query = db.select().from(quickReplies);
-
-      // Aplicar filtros se fornecidos
+      // filtros combinados (AND)
+      const conds: unknown[] = [];
       if (input?.search) {
-        query = query.where(
-          or(
-            like(quickReplies.title, `%${input.search}%`),
-            like(quickReplies.content, `%${input.search}%`)
-          )
-        ) as any;
+        conds.push(or(
+          like(quickReplies.title, `%${input.search}%`),
+          like(quickReplies.content, `%${input.search}%`)
+        ));
       }
-
       if (input?.category) {
-        query = query.where(eq(quickReplies.category, input.category)) as any;
+        conds.push(eq(quickReplies.category, input.category));
       }
+      const where = conds.length ? and(...(conds as any)) : undefined;
 
-      const replies = await query.orderBy(desc(quickReplies.createdAt));
-      return replies;
+      const baseCols = {
+        id: quickReplies.id,
+        title: quickReplies.title,
+        content: quickReplies.content,
+        category: quickReplies.category,
+        createdBy: quickReplies.createdBy,
+        createdAt: quickReplies.createdAt,
+        updatedAt: quickReplies.updatedAt,
+      };
+
+      // [DRAG&DROP] ordem manual. Resiliente: se sort_order nao existir, cai pra createdAt.
+      try {
+        let q: any = db.select({ ...baseCols, sortOrder: quickReplies.sortOrder }).from(quickReplies);
+        if (where) q = q.where(where);
+        const rows = await q.orderBy(asc(quickReplies.sortOrder), desc(quickReplies.createdAt));
+        return rows;
+      } catch (e) {
+        let q: any = db.select(baseCols).from(quickReplies);
+        if (where) q = q.where(where);
+        const rows = await q.orderBy(desc(quickReplies.createdAt));
+        return rows.map((r: any) => ({ ...r, sortOrder: 0 }));
+      }
+    }),
+
+  // [DRAG&DROP] reordenar respostas rapidas (lista completa ordenada)
+  reorder: protectedProcedure
+    .input(z.object({ orderedIds: z.array(z.number()) }))
+    .mutation(async ({ input }) => {
+      const db = await getDb();
+      if (!db) throw new Error('Database not available');
+      try {
+        let order = 0;
+        for (const id of input.orderedIds) {
+          await db.update(quickReplies).set({ sortOrder: order++ }).where(eq(quickReplies.id, id));
+        }
+        return { success: true };
+      } catch (e) {
+        // se coluna sort_order nao existir, nao quebra o uso
+        console.error('[quickReplies.reorder]', (e as Error)?.message || e);
+        return { success: false, error: (e as Error)?.message || 'falha ao reordenar' };
+      }
     }),
 
   // Listar categorias disponíveis
