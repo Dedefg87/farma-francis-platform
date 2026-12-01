@@ -307,10 +307,11 @@ export const employeesRouter = router({
       const [target] = await db.select().from(dbUsers).where(eq(dbUsers.id, userId)).limit(1);
       if (!target) throw new Error('Funcionário não encontrado');
 
-      // incrementar token_version -> invalida tokens emitidos antes
-      // + resetar lastSignedIn para sair de "conectado/logado" (filtro de 30min)
+      // resetar lastSignedIn -> sair de "conectado/logado" (filtro de 30min).
+      // + notificar cliente (auth:force-logout -> limpa token + /login)
+      // + derrubar SSE -> para de receber roteamento. Sem exigir coluna extra no banco.
       await db.update(dbUsers)
-        .set({ tokenVersion: sql`${dbUsers.tokenVersion} + 1`, lastSignedIn: new Date(0), updatedAt: new Date() })
+        .set({ lastSignedIn: new Date(0), updatedAt: new Date() })
         .where(eq(dbUsers.id, userId));
 
       // liberar conversas atribuídas ao usuário (volta para fila)

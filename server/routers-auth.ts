@@ -112,25 +112,12 @@ export const authRouter = router({
         // Nota: raw mode retorna snake_case (ex: password_hash), então usamos fallback
         const safeUser: unknown = user;
 
-        // [REMOTE-LOGOUT] tokenVersion atual (resiliente se coluna ainda nao existir)
-        let tokenVersion = 0;
-        try {
-          const tv = await db
-            .select({ tv: usersTable.tokenVersion })
-            .from(usersTable)
-            .where(eq(usersTable.id, safeUser.id))
-            .limit(1);
-          tokenVersion = Number(tv[0]?.tv ?? 0) || 0;
-        } catch { tokenVersion = 0; }
-
         const userForToken = {
           id: safeUser.id,
           name: safeUser.display_name ?? safeUser.name,  // display_name é o nome real (atendimento)
           username: safeUser.name,                        // name é o login
           email: safeUser.email,
           role: safeUser.role,
-          // [REMOTE-LOGOUT] versao do token; incrementada no logout remoto
-          tokenVersion,
         };
 
         console.log("[LOGIN] Signing JWT with JWT_SECRET exists:", !!JWT_SECRET);

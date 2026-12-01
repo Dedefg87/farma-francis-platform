@@ -39,8 +39,6 @@ export const users = mysqlTable("users", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
-  // [REMOTE-LOGOUT] incrementado no logout remoto (admin) para invalidar tokens JWT emitidos antes
-  tokenVersion: int("token_version").default(0).notNull(),
 });
 
 export type User = typeof users.$inferSelect;

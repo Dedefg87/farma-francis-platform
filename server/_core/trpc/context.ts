@@ -1,9 +1,6 @@
 import { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET } from "../env";
-import { eq } from "drizzle-orm";
-import { users } from "../../../drizzle/schema";
-import { getDb } from "../../db";
 
 export type User = {
   id: string;
@@ -50,34 +47,9 @@ export async function createContext(
 
       if (token) {
         try {
-          const decoded = jwt.verify(token, JWT_SECRET) as User & { id?: string | number; sub?: string | number; tokenVersion?: number };
+          const decoded = jwt.verify(token, JWT_SECRET) as User;
           user = decoded;
-
-          // [REMOTE-LOGOUT] token invalidado por logout remoto?
-          try {
-            const rawId = (decoded as { id?: string | number; sub?: string | number }).id ?? (decoded as { id?: string | number; sub?: string | number }).sub;
-            const uid = Number(rawId);
-            if (Number.isFinite(uid) && uid > 0) {
-              const db = await getDb();
-              if (db) {
-                const rows = await db
-                  .select({ tokenVersion: users.tokenVersion })
-                  .from(users)
-                  .where(eq(users.id, uid))
-                  .limit(1);
-                const current = Number(rows[0]?.tokenVersion ?? 0) || 0;
-                const tokenVer = Number((decoded as { tokenVersion?: number }).tokenVersion ?? 0) || 0;
-                if (rows.length > 0 && tokenVer < current) {
-                  user = undefined;
-                  console.log('[createContext] ❌ Token invalidated (remote logout):', (decoded as User).name);
-                }
-              }
-            }
-          } catch (e) {
-            console.error('[createContext] tokenVersion check failed:', (e as Error).message);
-          }
-
-          if (user) console.log('[createContext] ✅ Token válido para:', user?.name, '| Role:', user?.role);
+          console.log('[createContext] ✅ Token válido para:', user?.name, '| Role:', user?.role);
         } catch (e) {
           console.log('[createContext] ❌ JWT verification failed:', (e as Error).message);
         }

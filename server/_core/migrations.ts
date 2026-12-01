@@ -94,20 +94,6 @@ export async function applySqlMigrations() {
       }
     }
 
-    // [REMOTE-LOGOUT] Garantir coluna token_version independente de _migrations_applied.
-    // Idempotente: ignora 'duplicate column' se já existir.
-    try {
-      await db.execute(sql`ALTER TABLE users ADD COLUMN token_version INT NOT NULL DEFAULT 0`);
-      console.log("[Migrations] ✅ token_version garantida em users");
-    } catch (err: unknown) {
-      const msg = ((err as { message?: string })?.message || String(err)).toLowerCase();
-      if (msg.includes('duplicate column') || msg.includes('already exists') || msg.includes('er_dup_fieldname')) {
-        // coluna já existe — ok
-      } else {
-        console.error("[Migrations] ⚠️ Falha ao garantir token_version:", (err as { message?: string })?.message || err);
-      }
-    }
-
   } catch (err) {
     console.error('[Migrations] ❌ Falha crítica:', err);
   }
