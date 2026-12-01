@@ -247,25 +247,39 @@ export const employeesRouter = router({
     }),
 
   /**
-   * [REMOTE-LOGOUT] Quem está logado no momento (conectado ao SSE agora).
+   * [REMOTE-LOGOUT] Quem está logado no momento.
+   * Fonte: conectado ao SSE agora (app aberto/recebendo) UNION login recente
+   * (lastSignedIn < 30min). Não exclui ninguém (inclui admin e quem está de folga).
    */
   loggedIn: adminProcedure
     .query(async () => {
       const db = await getDb();
       if (!db) return [];
       const { sseManager } = await import('./_core/sse.js');
-      const connected = sseManager.getConnectedUsers()
-        .map((id) => Number(id))
-        .filter((n) => Number.isFinite(n) && n > 0);
-      if (connected.length === 0) return [];
-      const ids = [...new Set(connected)];
+
+      const ids = new Set<number>();
+      // (a) conectados ao SSE agora
+      for (const id of sseManager.getConnectedUsers()) {
+        const n = Number(id);
+        if (Number.isFinite(n) && n > 0) ids.add(n);
+      }
+      // (b) login recente (app logado, mesmo sem SSE ativo nesta página)
+      try {
+        const recent = await db.select({ id: dbUsers.id }).from(dbUsers)
+          .where(sql`${dbUsers.lastSignedIn} >= NOW() - INTERVAL 30 MINUTE`);
+        for (const r of recent) { const n = Number(r.id); if (Number.isFinite(n) && n > 0) ids.add(n); }
+      } catch { /* lastSignedIn... ignore */ }
+
+      const list = [...ids];
+      if (list.length === 0) return [];
+
       const rows = await db.select({
         id: dbUsers.id,
         username: dbUsers.name,
         displayName: dbUsers.displayName,
         role: dbUsers.role,
         lastSignedIn: dbUsers.lastSignedIn,
-      }).from(dbUsers).where(inArray(dbUsers.id, ids));
+      }).from(dbUsers).where(inArray(dbUsers.id, list));
       return rows.map(r => ({
         userId: Number(r.id),
         username: r.username || '',
