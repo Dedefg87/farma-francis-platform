@@ -256,7 +256,15 @@ export const conversationsRouter = router({
           closeReason: conversations.closeReason,
           lastMessageAt: conversations.lastMessageAt,
           unreadCount: conversations.unreadCount,
-          customerAvatar: customers.photoUrl,
+          // [PROFILE-PIC] avatar: customers.photoUrl (R2) com fallback p/ received_messages.fromProfilePic
+          customerAvatar: sql<string>`COALESCE(
+            NULLIF(TRIM(${customers.photoUrl}), ''),
+            (SELECT rm.from_profile_pic FROM received_messages rm
+               WHERE rm.customer_id = ${customers.id}
+                 AND rm.from_profile_pic IS NOT NULL
+                 AND TRIM(rm.from_profile_pic) <> ''
+               ORDER BY rm.id DESC LIMIT 1)
+          )`.as('customerAvatar'),
           lastMessage: sql<string>`(
             SELECT cm.content 
             FROM conversation_messages cm 
