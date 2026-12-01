@@ -165,13 +165,20 @@ export const authRouter = router({
 
   // Logout (opcional, frontend limpa localStorage)
   logout: protectedProcedure.mutation(async ({ ctx }) => {
+      const uid = Number(ctx.user.id);
       try {
         const _db = await getDb();
         if (_db) {
           await _db.execute(sql`UPDATE conversations SET assigned_to = NULL, status = 'open' WHERE assigned_to = ${ctx.user.id} AND status IN ('open','assigned')`);
           console.log("[LOGOUT] Conversas ativas liberadas para puxar:", ctx.user.id);
+          // [PRESENCE] sair da lista "logado agora": reseta lastSignedIn
+          try {
+            await _db.update(usersTable).set({ lastSignedIn: new Date(0), updatedAt: new Date() }).where(eq(usersTable.id, uid));
+          } catch (e) { console.error("[LOGOUT] Erro ao resetar lastSignedIn:", (e && e.message) || e); }
         }
       } catch (e) { console.error("[LOGOUT] Erro ao liberar conversas:", (e && e.message) || e); }
+      // [PRESENCE] derrubar SSE -> para de receber roteamento e sai de 'conectado agora'
+      try { const { sseManager } = await import("./_core/sse.js"); sseManager.disconnectUser(String(uid)); } catch (e) {}
       return { success: true };
     }),
 });
