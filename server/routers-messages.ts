@@ -501,7 +501,8 @@ const ensurePublicMediaUrl = async (mediaUrl: string, mimetype: string): Promise
 
           // Buscar nome do usuário
           if (msg.senderId) {
-            const [user] = await db.select().from(users).where(eq(users.id, msg.senderId)).limit(1);
+            // seleciona só 'name' (não falha se colunas novas não existirem no banco)
+            const [user] = await db.select({ name: users.name }).from(users).where(eq(users.id, msg.senderId)).limit(1);
             senderName = user?.name || null;
 
             // Buscar cargo do funcionário
