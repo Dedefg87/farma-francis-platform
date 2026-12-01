@@ -222,7 +222,7 @@ export async function downloadViaEvolutionProxy(url: string): Promise<Buffer | n
 /**
  * Upload buffer to R2 under profile-pics/ path
  */
-async function uploadProfilePicToR2(
+export async function uploadProfilePicToR2(
   buffer: Buffer,
   customerId: number,
   mimetype: string = 'image/jpeg'

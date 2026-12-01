@@ -1859,97 +1859,48 @@ async function processEvolutionWebhook(body: unknown) {
         }
         if (!c) { console.log('[ProfilePic] SEM cliente para ' + remoteJid + ' — foto nao salva'); }
                 let picUrl = contact?.profilePicUrl || contact?.profilePicture || contact?.picture || null;
-        // [fix39] Pipeline R2 (como imagens/documentos): baixa via fetchProfilePicFromServer,
-        // sobe ao R2 e salva a URL publica em customers.photoUrl (coluna que o frontend usa).
-        if (picUrl && c?.id) {
-          setImmediate(async () => {
-            try {
-              const { fetchProfilePicViaEvolution, uploadProfilePicToR2 } = await import('./services/profile-pic.js');
-              const buf = await fetchProfilePicViaEvolution(remoteJid);
-              if (buf) {
-                const r2Url = await uploadProfilePicToR2(buf, c.id, 'image/jpeg');
-                if (r2Url) {
-                  await db.update(customers).set({ photoUrl: r2Url }).where(eq(customers.id, c.id));
-                  console.log('[ProfilePic] fix39: URL R2 salva em customers.photoUrl para customer', c.id);
-                } else {
-                  console.log('[ProfilePic] fix39: upload R2 falhou para customer', c.id);
-                }
-              } else {
-                                console.log('[ProfilePic] fix43: sem bytes via Evolution — mantem URL R2 salva pelo fluxo do webhook');
-              }
-            } catch (e) {
-              console.log('[ProfilePic] fix39: erro pipeline R2 para', c.id + ':', (e as Error).message);
-            }
-          });
-        }
         // Padrao oficial Evolution: busca a URL da foto via fetchProfilePictureUrl
         if (!picUrl) {
           picUrl = await fetchProfilePictureUrlFromEvolution(remoteJid, cfg);
         }
-        // Fetch direto com UA do WhatsApp + fallback data URL (sem R2, sem proxy)
-        if (picUrl && c?.id) {
+
+        // [PROFILE-PIC] pipeline UNICO: nao ha mais fix39+fix38 concorrentes.
+        // 1) baixa bytes (fetchProfilePicFromServer -> fallback URL via proxy)
+        // 2) SO grava customers.photoUrl se houver URL R2 verificada (if(!r2Url) return).
+        if (c?.id) {
           setImmediate(async () => {
             try {
+              const { fetchProfilePicViaEvolution, uploadProfilePicToR2, downloadViaEvolutionProxy }
+                = await import('./services/profile-pic.js');
+
               const db = await getDb();
               if (!db) return;
-              console.log('[Webhook] Baixando foto de perfil de', fromNumber, '| url:', String(picUrl).substring(0,60));
-              let buf: Buffer | null = null;
-              let ct = 'image/jpeg';
-              // 1) Tentativa direta (UA do WhatsApp)
-              try {
-                const resp = await fetch(picUrl, {
-                  headers: { 'User-Agent': 'WhatsApp/2.23.20.0', 'Accept': 'image/*' },
-                  signal: AbortSignal.timeout(15000),
-                });
-                if (resp.ok) {
-                  ct = resp.headers.get('content-type') || ct;
-                  const b = Buffer.from(await resp.arrayBuffer());
-                  if (b.length >= 100) buf = b;
-                  else console.log('[Webhook] Foto direta pequena ('+b.length+' bytes) para', fromNumber);
-                } else {
-                  console.log('[Webhook] Fetch direto falhou status', resp.status, 'para', fromNumber, '— tentando proxy Evolution');
-                }
-              } catch (e) {
-                console.log('[Webhook] Fetch direto erro para', fromNumber + ':', (e as Error).message, '— tentando proxy Evolution');
-              }
-              // 2) Fallback: proxy autenticado da Evolution
+
+              let buf = await fetchProfilePicViaEvolution(remoteJid);
+
               if (!buf) {
-                try {
-                  const { downloadViaEvolutionProxy } = await import('./services/profile-pic.js');
-                  const pb = await downloadViaEvolutionProxy(picUrl);
-                  if (pb && pb.length >= 100) { buf = pb; console.log('[Webhook] Foto obtida via proxy Evolution para', fromNumber, '('+pb.length+' bytes)'); }
-                  else console.log('[Webhook] Proxy Evolution sem bytes validos para', fromNumber);
-                } catch (e) {
-                  console.log('[Webhook] Proxy Evolution erro para', fromNumber + ':', (e as Error).message);
-                }
+                const url = picUrl || await fetchProfilePictureUrlFromEvolution(remoteJid, cfg);
+                if (url) buf = await downloadViaEvolutionProxy(url);
               }
-              if (!buf) { console.log('[Webhook] Sem foto para', fromNumber); return; }
-                            // [fix38] Pipeline R2 (como imagens/documentos): sobe ao R2 e salva a URL publica permanente
-              const { uploadToR2 } = await import('./r2-client');
-              const r2Res = await uploadToR2(buf, 'profile-pics/' + fromNumber + '-' + Date.now() + '.jpg', ct);
-              const r2Url = typeof r2Res === 'string' ? r2Res : String((r2Res && (r2Res.url || r2Res.Location)) || '');
-              if (r2Url) {
-                console.log('[ProfilePic] fix38: foto enviada ao R2 para ' + fromNumber + ' -> ' + String(r2Url).substring(0,60));
-                await db.update(customers).set({ photoUrl: r2Url, updatedAt: new Date() }).where(eq(customers.id, c.id));
-                console.log('[ProfilePic] fix44: URL R2 salva em customers.photoUrl para customer', c.id, '->', String(r2Url).substring(0,80));
-              } else {
-                console.log('[ProfilePic] fix38: upload R2 falhou para ' + fromNumber + ' — salvando data URL');
-                              // [fix42] Sem R2: salva a URL da foto direto em customers.photoUrl (coluna correta)
-              /* [fix46] pps nao gravado em photoUrl (router rejeita whatsapp.net) */
-              console.log('[ProfilePic] fix42: URL salva direto em customers.photoUrl para customer', c.id);
-                /* [fix46] dataUrl indefinido — removido */
+
+              if (!buf || buf.length < 100) {
+                console.log('[ProfilePic] sem bytes para', fromNumber);
+                return;
               }
-              // Gravar em receivedMessages.fromProfilePic (longtext) — o COALESCE do Inbox ja usa
-              /* [fix46] dataUrl indefinido — removido */
-              // [fix28] photoUrl (varchar 500) nao comporta data URL — limpar p/ avatar vir do fromProfilePic
-              console.log('[ProfilePic] fix43: etapa fix28 desativada — photoUrl R2 preservada');
-              // Tentar gravar em customers.photoUrl (varchar(500) — so cabe se a dataUrl for pequena)
-              if (false) { // [fix46] dataUrl nunca definido neste escopo
-                /* [fix46] dataUrl indefinido — removido */
+
+              const r2Url = await uploadProfilePicToR2(buf, c.id, 'image/jpeg');
+              if (!r2Url) {
+                console.log('[ProfilePic] upload falhou — photoUrl NAO alterada para', c.id);
+                return;                                    // não grava nada
               }
-              console.log('[Webhook] Foto salva como data URL para customer', c.id, '(' + buf.length + ' bytes)');
-            } catch (err) {
-              console.error('[Webhook] Erro ao salvar foto de', fromNumber + ':', err.message);
+
+              await db.update(customers)
+                .set({ photoUrl: r2Url, updatedAt: new Date() })
+                .where(eq(customers.id, c.id));
+
+              console.log('[ProfilePic] ✅ photoUrl salva', c.id, r2Url);
+            } catch (e) {
+              console.error('[ProfilePic] erro pipeline', (e as Error).message);
             }
           });
         }

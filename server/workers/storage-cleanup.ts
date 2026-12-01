@@ -84,6 +84,16 @@ export async function runStorageCleanup(): Promise<any> {
           const cutoffDate = Date.now() - 30 * 24 * 60 * 60 * 1000;
           const [refs] = await db.execute(sql`SELECT file_url FROM conversation_messages WHERE file_url IS NOT NULL AND file_url <> ''`);
           const refsSet = new Set((refs as Array<any>).map((r: any) => String(r.file_url || "").split("/").pop()));
+          // [PROFILE-PIC] PROTEGER AVATARES: customers.photo_url referenciando R2 + prefixo profile-pics/
+          // (antes só conversation_messages.file_url era consultado → avatares em media/ apagados como órfãos)
+          try {
+            const [avatares] = await db.execute(sql`SELECT photo_url AS u FROM customers WHERE photo_url LIKE '%r2.dev%'`);
+            for (const a of (avatares as Array<any>)) {
+              const u = String((a as any).u || "");
+              const tail = u.split(".r2.dev/")[1] || u.split("/").pop();
+              if (tail) { refsSet.add(tail); const k = u.split(".r2.dev/")[1]; if (k) refsSet.add(k); }
+            }
+          } catch { /* customers... ignore */ }
           let token: string | undefined;
           let removed = 0;
           do {
@@ -92,7 +102,9 @@ export async function runStorageCleanup(): Promise<any> {
               const key = String(o.Key || "");
               const tail = key.split("/").pop() || key;
               const age = Date.now() - (o.LastModified ? o.LastModified.getTime() : Date.now());
-              if (age >= cutoffDate && !refsSet.has(tail)) {
+              // [PROFILE-PIC] nunca apagar avatares
+              const isAvatar = key.startsWith("profile-pics/") || refsSet.has(key);
+              if (age >= cutoffDate && !refsSet.has(tail) && !isAvatar) {
                 try { await s3.send(new mod.DeleteObjectCommand({ Bucket: bucket, Key: key })); removed++; } catch { /* ignore */ }
               }
             }
