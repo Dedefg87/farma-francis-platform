@@ -56,6 +56,7 @@ export default function QuickRepliesManagement() {
 
   // [DRAG&DROP] reordenar respostas rapidas
   const reorderMutation = trpc.quickReplies.reorder.useMutation({
+    onSuccess: () => { refetch(); },
     onError: (error) => {
       toast({ title: 'Erro', description: `Não foi possível salvar a ordem: ${error.message}`, variant: 'destructive' });
       refetch();

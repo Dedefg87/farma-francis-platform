@@ -67,9 +67,8 @@ export const quickRepliesRouter = router({
         }
         return { success: true };
       } catch (e) {
-        // se coluna sort_order nao existir, nao quebra o uso
         console.error('[quickReplies.reorder]', (e as Error)?.message || e);
-        return { success: false, error: (e as Error)?.message || 'falha ao reordenar' };
+        throw new Error((e as Error)?.message || 'Falha ao salvar ordem (coluna sort_order existe?)');
       }
     }),
 
