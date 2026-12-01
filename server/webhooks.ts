@@ -1784,6 +1784,109 @@ async function fetchProfilePictureUrlFromEvolution(
   }
 }
 
+// ============================================================
+// [PROFILE-PIC-ON-DEMAND] busca a foto sob demanda no messages.upsert,
+// NAO depende de contacts.update (que a Evolution emite esporadicamente).
+// Resolve @lid -> numero real; throttle 1 tentativa/cliente/6h (in-memory,
+// sem nova coluna no DB); in-flight lock; SO grava se houver URL R2 verificada.
+// ============================================================
+const picAttempts = new Map<number, number>();   // customerId -> lastAttemptMs
+const picInFlight = new Set<number>();           // customerId in-flight
+const PIC_THROTTLE_MS = 6 * 60 * 60 * 1000;      // 6h
+
+async function maybeFetchProfilePicOnDemand(o: {
+  customerId: number;
+  remoteJid: string | null | undefined;
+  cfg: { apiUrl?: string; apiKey?: string; instanceName?: string } | null | undefined;
+  instanceName?: string | null;
+}): Promise<void> {
+  try {
+    const customerId = Number(o.customerId);
+    if (!Number.isFinite(customerId) || customerId <= 0) return;
+
+    const rawJid = String(o.remoteJid || '');
+    if (!rawJid || rawJid === 'status@broadcast' || rawJid.endsWith('@g.us')) return;
+
+    const now = Date.now();
+    const last = picAttempts.get(customerId) || 0;
+    if (now - last < PIC_THROTTLE_MS) return;          // trava 6h
+    if (picInFlight.has(customerId)) return;           // ja ha uma busca em andamento
+
+    // resolver @lid -> numero real
+    let realJid = rawJid;
+    try { realJid = await resolveLidToRealNumber(rawJid, o.cfg); } catch { /* keep raw */ }
+
+    picAttempts.set(customerId, now);
+    picInFlight.add(customerId);
+    try {
+      const db = await getDb();
+      if (!db) return;
+
+      // ja tem foto (R2)? nada a fazer
+      const [cur] = await db
+        .select({ u: customers.photoUrl, phone: customers.phone })
+        .from(customers)
+        .where(eq(customers.id, customerId))
+        .limit(1);
+      const curU = String((cur as any)?.u || '').trim();
+      const isCdn = /whatsapp\.(net|com)/.test(curU) || curU.startsWith('data:');
+      if (curU && !isCdn) return;
+
+      // numero para consultar a foto: JID real (nao @lid) OU customers.phone
+      const jidPhone = (realJid.split('@')[0] || '').replace(/\D/g, '');
+      const dbPhone = String((cur as any)?.phone || '').replace(/\D/g, '');
+      const numberForPic = (jidPhone && !realJid.endsWith('@lid') && jidPhone) || dbPhone || jidPhone;
+
+      const picTarget = realJid && !realJid.endsWith('@lid')
+        ? realJid
+        : (numberForPic ? numberForPic + '@s.whatsapp.net' : (numberForPic || realJid));
+      if (!picTarget) return;
+
+      const cfg = { ...(o.cfg || {}) };
+      if (o.instanceName) cfg.instanceName = o.instanceName;
+
+      const { downloadViaEvolutionProxy, fetchProfilePicViaEvolution, uploadProfilePicToR2 } =
+        await import('./services/profile-pic.js');
+
+      let buf: Buffer | null = null;
+
+      // 1) Padrao oficial: fetchProfilePictureUrl -> proxy autenticado -> bytes
+      try {
+        const url = await fetchProfilePictureUrlFromEvolution(picTarget, cfg);
+        if (url) buf = await downloadViaEvolutionProxy(url);
+      } catch { /* noop */ }
+
+      // 2) fetchProfilePicFromServer (base64 direto) como fallback
+      if (!buf || buf.length < 100) {
+        try { buf = await fetchProfilePicViaEvolution(picTarget); } catch { /* noop */ }
+      }
+
+      if (!buf || buf.length < 100) {
+        console.log('[ProfilePic] sem bytes para', numberForPic || realJid);
+        return;
+      }
+
+      const r2Url = await uploadProfilePicToR2(buf, customerId, 'image/jpeg');
+      if (!r2Url) {
+        console.log('[ProfilePic] upload falhou — photoUrl NAO alterada para', customerId);
+        return;                                        // não grava nada
+      }
+
+      await db.update(customers)
+        .set({ photoUrl: r2Url, updatedAt: new Date() })
+        .where(eq(customers.id, customerId));
+
+      console.log('[ProfilePic] ✅ on-demand', customerId, r2Url);
+    } catch {
+      /* foto nao e critica */
+    } finally {
+      picInFlight.delete(customerId);
+    }
+  } catch {
+    /* nunca propagar */
+  }
+}
+
 async function processEvolutionWebhook(body: unknown) {
   try {
     console.log("4. [Evolution] 🚀 Iniciando processEvolutionWebhook");
@@ -2592,6 +2695,18 @@ async function processEvolutionWebhook(body: unknown) {
           } catch (_sseErr: any) {
             console.error("[fix-sse] falha ao emitir SSE:", _sseErr?.message || _sseErr);
           }
+
+          // [PROFILE-PIC-ON-DEMAND] após garantir o customer: busca foto sob demanda
+          // no messages.upsert (não depende de contacts.update). Fire-and-forget.
+          try {
+            const _custId = Number((_ingestRes as any)?.customerId || 0);
+            if (_custId > 0) {
+              const _cfg = await getEvolutionConfig();
+              const _rawJid = key?.remoteJidAlt || key?.remoteJid || remoteJid || null;
+              const _inst = ((body as any)?.instance) || ((body as any)?.data?.instance) || null;
+              setImmediate(() => { void maybeFetchProfilePicOnDemand({ customerId: _custId, remoteJid: _rawJid, cfg: _cfg, instanceName: _inst }); });
+            }
+          } catch { /* noop */ }
         } else {
           console.log("[Evolution] Pulando ingest (survey response)");
         }
