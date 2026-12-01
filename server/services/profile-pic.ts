@@ -125,10 +125,43 @@ export async function downloadViaEvolutionProxy(url: string): Promise<Buffer | n
     // Formato típico: https://pps.whatsapp.net/v/t61.24694-24/123456_789012_345678901234567_1234567890123456789_n.jpg?...
     // Não podemos extrair o número da URL, então precisamos fazer uma abordagem diferente
 
-    // Estratégia: Fazer fetch proxy via Evolution
-    // Evolution tem endpoint para baixar mídia através de sua sessão autenticada
     const proxyUrl = `${config.apiUrl}/chat/getBase64FromMediaMessage/${config.instanceName}`;
 
+    // [PROFILE-PIC-REGRESSION] tentativa 1: getBase64FromMediaMessage com {url}-only
+    // (mesmo formato que downloadStoryMedia/downloadWhatsAppMediaFromEvolution usam com sucesso).
+    // Evita 400 por falta de message.key.id na tentativa original.
+    try {
+      const urlOnlyRes = await fetch(proxyUrl, {
+        method: 'POST',
+        headers: { apikey: config.apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (urlOnlyRes.ok) {
+        const urlOnlyData: unknown = await urlOnlyRes.json().catch(() => null);
+        const picUrlOnly = (urlOnlyData && (urlOnlyData.base64 || urlOnlyData.picture || urlOnlyData.profilePicture)) || null;
+        if (picUrlOnly) {
+          const raw = String(picUrlOnly).replace(/^data:[^;]+;base64,/, '');
+          const buf = Buffer.from(raw, 'base64');
+          if (buf.length > 100) {
+            console.log('[ProfilePic] ✅ Got base64 via {url}-only proxy:', buf.length, 'bytes');
+            return buf;
+          }
+        }
+        // alguns formatos retornam URL; baixar bytes
+        const mediaUrl = (urlOnlyData && (urlOnlyData.url || urlOnlyData.mediaUrl)) || null;
+        if (mediaUrl) {
+          try {
+            const mres = await fetch(mediaUrl, { signal: AbortSignal.timeout(15000) });
+            if (mres.ok) { const ab = await mres.arrayBuffer(); const b = Buffer.from(ab); if (b.length > 100) return b; }
+          } catch {}
+        }
+      } else {
+        console.log('[ProfilePic] {url}-only proxy status', urlOnlyRes.status);
+      }
+    } catch (e) { console.log('[ProfilePic] {url}-only proxy error', (e as Error).message); }
+
+    // tentativa 2: getBase64FromMediaMessage com message.key (comportamento original)
     const res = await fetch(proxyUrl, {
       method: 'POST',
       headers: {
@@ -156,10 +189,10 @@ export async function downloadViaEvolutionProxy(url: string): Promise<Buffer | n
       return null;
     }
 
-    const data = await res.json();
+    const data: unknown = await res.json();
 
     // Se retornou base64 inline
-    const pic = data?.base64 || data?.picture || data?.profilePicture || null;
+    const pic = (data && (data.base64 || data.picture || data.profilePicture)) || null;
     if (pic && pic.startsWith('data:')) {
       const match = pic.match(/^data:([^;]+);base64,(.*)$/s);
       if (match && match[2]) {
@@ -334,6 +367,14 @@ async function _downloadAndUploadProfilePic(
         '[ProfilePic] Downloading WhatsApp CDN URL via Evolution proxy...'
       );
       buffer = await downloadViaEvolutionProxy(profile.pictureUrl);
+    }
+
+    // [PROFILE-PIC-REGRESSION] fallback extra: endpoint oficial de avatar
+    // /chat/fetchProfilePicFromServer (base64 direto). Nao remove nada do fluxo atual.
+    if (!buffer || buffer.length < 100) {
+      try {
+        buffer = await fetchProfilePicViaEvolution(phone);
+      } catch { /* noop */ }
     }
 
     if (!buffer || buffer.length < 100) {
