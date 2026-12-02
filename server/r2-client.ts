@@ -43,9 +43,13 @@ export async function uploadToR2(
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const localMd5Hex = crypto.createHash('md5').update(buffer).digest('hex');
 
-  // 3. Gerar key única
+  // 3. Gerar key
   const ext = originalName.split('.').pop() || 'bin';
-  const fileKey = `media/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
+  // [DETERMINISTIC-KEY] honrar key explícita com prefixo profile-pics/ (sobrescreve, sem duplicar);
+  // NÃO afeta mídia de mensagem (media/...) — restrição a profile-pics/.
+  const fileKey = originalName.startsWith('profile-pics/')
+    ? originalName
+    : `media/${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${ext}`;
 
   // 4. Upload com Content-MD5 (R2 valida integridade no recebimento)
   const command = new PutObjectCommand({

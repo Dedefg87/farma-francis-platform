@@ -460,7 +460,15 @@ export async function ingestInboundConversationMessage(message: {
     !!customer?.photoUrl &&
     (customer.photoUrl.includes('whatsapp.net') ||
       customer.photoUrl.includes('whatsapp.com'));
-  if (message.provider === "whatsapp" && customer?.id && (!customer?.photoUrl || isExpiredCdn)) {
+  // [HEAD-GUARD] URL nao-CDN nao-vazia pode apontar p/ objeto apagado (845 mortas). Valida.
+  let photoOk = false;
+  if (message.provider === "whatsapp" && customer?.id && !!customer?.photoUrl && !isExpiredCdn) {
+    try {
+      const { isPhotoStillAlive } = await import('./services/profile-pic.js');
+      photoOk = await isPhotoStillAlive(customer.photoUrl);
+    } catch { photoOk = false; }
+  }
+  if (message.provider === "whatsapp" && customer?.id && (!customer?.photoUrl || isExpiredCdn || !photoOk)) {
     setImmediate(async () => {
       try {
         const { downloadAndUploadProfilePic } = await import('./services/profile-pic.js');

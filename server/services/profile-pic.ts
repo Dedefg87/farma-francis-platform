@@ -228,7 +228,9 @@ export async function uploadProfilePicToR2(
   mimetype: string = 'image/jpeg'
 ): Promise<string | null> {
   try {
-    const fileName = `profile-pics/${customerId}-${Date.now()}.jpg`;
+    // [DETERMINISTIC-KEY] sobrescreve em vez de duplicar; órfão impossível por construção.
+    // (requer uploadToR2 honrar key explícita com prefixo profile-pics/)
+    const fileName = `profile-pics/${customerId}.jpg`;
     const result = await uploadToR2(buffer, fileName, mimetype);
     if (result?.url) {
       console.log(
@@ -280,6 +282,27 @@ export async function fetchProfilePicViaEvolution(remoteJid: string): Promise<Bu
     console.log('[ProfilePic] fix38: erro fetchProfilePicFromServer ' + remoteJid + ': ' + (e as Error).message);
     return null;
   }
+}
+
+/**
+ * [HEAD-GUARD] verifica se a URL aponta para objeto realmente existente.
+ * Nao assume que URL nao-CDN nao-vazia e boa (foi assim que 845 linhas mortas
+ * ficaram meses despercebidas). HEAD primeiro; fallback GET Range bytes=0-0;
+ * data: ok; whatsapp CDN (hotlink) deve ser tratado pelo chamador.
+ */
+export async function isPhotoStillAlive(url: string | null | undefined): Promise<boolean> {
+  const u = String(url || '').trim();
+  if (!u) return false;
+  if (u.startsWith('data:')) return true;
+  if (!/^https?:\/\//i.test(u)) return false;
+  try {
+    const r = await fetch(u, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    if (r.ok) return true;
+  } catch { /* fallthrough */ }
+  try {
+    const g = await fetch(u, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(8000) });
+    return g.ok;
+  } catch { return false; }
 }
 
 export async function downloadAndUploadProfilePic(

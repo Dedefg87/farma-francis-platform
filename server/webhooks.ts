@@ -1830,7 +1830,11 @@ async function maybeFetchProfilePicOnDemand(o: {
         .limit(1);
       const curU = String((cur as any)?.u || '').trim();
       const isCdn = /whatsapp\.(net|com)/.test(curU) || curU.startsWith('data:');
-      if (curU && !isCdn) return;
+      // [HEAD-GUARD] nao assume que URL nao-CDN nao-vazia e boa; valida objeto existente
+      if (curU && !isCdn) {
+        const { isPhotoStillAlive } = await import('./services/profile-pic.js');
+        if (await isPhotoStillAlive(curU)) return;
+      }
 
       // numero para consultar a foto: JID real (nao @lid) OU customers.phone
       const jidPhone = (realJid.split('@')[0] || '').replace(/\D/g, '');
