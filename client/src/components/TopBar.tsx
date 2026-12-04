@@ -1,5 +1,5 @@
 import { useAuth } from "@/_core/hooks/useAuth";
-import { LayoutDashboard, Users, MessageSquare, UsersRound, FileText, Mail, Zap, LogOut, Award, Gift, HardDrive, Menu, MessageSquareText } from "lucide-react";
+import { LayoutDashboard, Tags, MessageSquare, UsersRound, FileText, Mail, Zap, LogOut, Award, Gift, HardDrive, Menu, MessageSquareText } from "lucide-react";
 import { useLocation } from "wouter";
 import { Button } from "./ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,7 +9,7 @@ import { useState, useRef, useLayoutEffect } from "react";
 
 const navigationItems = [
   { icon: LayoutDashboard, label: "Dashboard", path: "/dashboard" },
-  { icon: Users, label: "CRM", path: "/crm" },
+  { icon: Tags, label: "CRM", path: "/crm" },
   { icon: MessageSquare, label: "Atendimentos", path: "/tickets" },
   { icon: UsersRound, label: "Funcionários", path: "/employees" },
   { icon: FileText, label: "Relatórios", path: "/reports" },
