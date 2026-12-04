@@ -646,6 +646,13 @@ startWebhookGuard();
     }).catch(err => {
       console.warn('[Server] Failed to start storage cleanup worker:', err?.message || err);
     });
+    // [REFILL-REMINDER] Avisos automáticos de medicamento acabando (CRM -> WhatsApp).
+    // O login do atendente também dispara via reminders.processRefillReminders.
+    import('./services/refill-reminders.js').then(({ startRefillReminderWorker }) => {
+      startRefillReminderWorker();
+    }).catch(err => {
+      console.warn('[Server] Failed to start refill reminder worker:', err?.message || err);
+    });
     // [fix-worker] Iniciar workers de processamento de mensagens (CAUSA RAIZ do "para de chegar").
     // startFlowEngine: processa pending_messages / automações / visual flows.
     // startChatbot: processa fluxos de chatbot e pesquisas.

@@ -107,7 +107,7 @@ export function ReminderModal({
 
   const dismissMutation = trpc.reminders.dismiss.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
       toast.success("Lembrete dispensado");
     },
@@ -116,7 +116,7 @@ export function ReminderModal({
 
   const snoozeMutation = trpc.reminders.snooze.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
       setSnoozeState({ open: false, reminderId: null, customDate: "" });
       toast.success("Lembrete adiado com sucesso");

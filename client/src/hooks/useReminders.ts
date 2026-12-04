@@ -43,14 +43,14 @@ export function useReminders() {
   // Mutations
   const dismissMutation = trpc.reminders.dismiss.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
     },
   });
 
   const snoozeMutation = trpc.reminders.snooze.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
     },
   });
@@ -93,7 +93,7 @@ export function useCreateReminder() {
 
   return trpc.reminders.create.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
       toast.success("Lembrete criado com sucesso");
     },

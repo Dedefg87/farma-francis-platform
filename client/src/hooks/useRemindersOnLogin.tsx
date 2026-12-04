@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { ReminderModal } from "@/components/ReminderModal";
 import type { GroupedReminders } from "@/components/ReminderModal";
 import { useAuth } from "@/contexts/AuthContext";
+import { toast } from "sonner";
 
 /**
  * Hook para gerenciar lembretes no login
@@ -14,6 +15,7 @@ export function useRemindersOnLogin() {
   const [showModal, setShowModal] = useState(false);
   const [reminders, setReminders] = useState<GroupedReminders[]>([]);
   const [hasChecked, setHasChecked] = useState(false);
+  const runningRef = useRef(false);
 
   const getPendingQuery = trpc.reminders.getPending.useQuery(
     { limit: 15 },
@@ -23,8 +25,13 @@ export function useRemindersOnLogin() {
     }
   );
 
+  // [REFILL-AUTO] Busca tratamentos vencendo e envia o aviso no WhatsApp.
+  // Roda uma vez por carregamento/sessão; o servidor garante idempotência.
+  const processRefillMutation = trpc.reminders.processRefillReminders.useMutation();
+
   const checkReminders = useCallback(async () => {
-    if (hasChecked) return;
+    if (hasChecked || runningRef.current) return;
+    runningRef.current = true;
 
     try {
       const result = await getPendingQuery.refetch();
@@ -32,12 +39,28 @@ export function useRemindersOnLogin() {
         setReminders(result.data);
         setShowModal(true);
       }
-      setHasChecked(true);
     } catch (error) {
       console.error("[Reminders] Erro ao buscar lembretes:", error);
+    }
+
+    try {
+      const refill = await processRefillMutation.mutateAsync({ maxSends: 10 });
+      if (refill?.sent > 0) {
+        toast.success(
+          `💊 ${refill.sent} aviso${refill.sent > 1 ? "s" : ""} de reposição enviado${refill.sent > 1 ? "s" : ""} automaticamente.`
+        );
+      } else if (refill?.failed > 0) {
+        toast.error(
+          `Não foi possível enviar ${refill.failed} aviso${refill.failed > 1 ? "s" : ""} de reposição.`
+        );
+      }
+    } catch (error) {
+      console.error("[Reminders] Erro ao processar avisos de reposição:", error);
+    } finally {
+      runningRef.current = false;
       setHasChecked(true);
     }
-  }, [getPendingQuery, hasChecked]);
+  }, [getPendingQuery, hasChecked, processRefillMutation]);
 
   const handleAllDismissed = useCallback(() => {
     setShowModal(false);
@@ -73,7 +96,11 @@ export function ReminderLoginProvider({ children }: { children: React.ReactNode 
 
   useEffect(() => {
     if (!isAuthenticated) {
-      // Reset state quando desloga
+      // Reset state quando desloga: ao logar de novo, o processamento de
+      // reposição roda outra vez (o servidor garante a idempotência).
+      setHasChecked(false);
+      setShowModal(false);
+      setReminders([]);
     }
   }, [isAuthenticated]);
 
@@ -100,14 +127,14 @@ export function useReminders() {
 
   const dismiss = trpc.reminders.dismiss.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
     },
   });
 
   const snooze = trpc.reminders.snooze.useMutation({
     onSuccess: () => {
-      utils.reminders.pending.invalidate();
+      utils.reminders.getPending.invalidate();
       utils.reminders.stats.invalidate();
     },
   });

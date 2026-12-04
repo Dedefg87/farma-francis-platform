@@ -4,6 +4,7 @@ import { reminders, customers, users } from "../drizzle/schema";
 import { protectedProcedure, adminProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
 import { format, addDays, subDays, startOfDay, endOfDay } from "date-fns";
+import { processRefillReminders } from "./services/refill-reminders";
 
 export const remindersRouter = router({
   /**
@@ -305,6 +306,33 @@ export const remindersRouter = router({
         reminders: results,
         pagination: { total, totalPages, currentPage: page, pageSize },
       };
+    }),
+
+  /**
+   * Processa os avisos automáticos de reposição de medicamentos.
+   * Chamado no login do atendente (ReminderLoginProvider) e pelo worker.
+   *
+   * - Lê os tratamentos (CRM) com dataFimPrevisto próxima.
+   * - Cria o lembrete/ledger em `reminders` (idempotente por cliente + data).
+   * - Envia a mensagem no WhatsApp e marca como dispensado.
+   */
+  processRefillReminders: protectedProcedure
+    .input(
+      z
+        .object({
+          maxSends: z.number().min(1).max(50).default(10).optional(),
+          customerId: z.number().optional(),
+          createOnly: z.boolean().optional(),
+        })
+        .optional()
+    )
+    .mutation(async ({ ctx, input }) => {
+      return processRefillReminders({
+        agentId: ctx.user.id,
+        maxSends: input?.maxSends ?? 10,
+        customerId: input?.customerId,
+        createOnly: input?.createOnly,
+      });
     }),
 
   /**

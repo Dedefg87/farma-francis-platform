@@ -9,15 +9,17 @@ import {
 } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, Mail, Phone } from "lucide-react";
+import { ArrowLeft, Mail, Phone, Pill } from "lucide-react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import CRMPanel from "@/components/CRMPanel";
 
 export default function CustomerDetail() {
   const [, setLocation] = useLocation();
   const [customerId, setCustomerId] = useState<string | null>(null);
+  const [showCRM, setShowCRM] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -75,13 +77,18 @@ export default function CustomerDetail() {
   return (
     <FarmaDashboardLayout>
       <div className="space-y-6">
-        <Button
-          variant="ghost"
-          onClick={() => setLocation("/CustomersPage")}
-          className="mb-4"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" /> Voltar
-        </Button>
+        <div className="flex items-center gap-2 mb-4">
+          <Button
+            variant="ghost"
+            onClick={() => setLocation("/CustomersPage")}
+          >
+            <ArrowLeft className="w-4 h-4 mr-2" /> Voltar
+          </Button>
+          <Button variant="outline" onClick={() => setShowCRM(true)}>
+            <Pill className="w-4 h-4 mr-2" />
+            Lembretes / Medicamentos
+          </Button>
+        </div>
 
         <Card>
           <CardHeader className="flex flex-row items-center gap-6">
@@ -163,6 +170,15 @@ export default function CustomerDetail() {
             </div>
           </CardContent>
         </Card>
+
+        {/* [CRM-INTERLINK] mesmo painel/lembretes do atendimento */}
+        <CRMPanel
+          customerId={Number(customerId)}
+          customerName={customer.fullName}
+          customerPhone={customer.phone || ""}
+          open={showCRM}
+          onOpenChange={setShowCRM}
+        />
       </div>
     </FarmaDashboardLayout>
   );

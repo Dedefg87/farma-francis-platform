@@ -18,7 +18,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { trpc } from "@/lib/trpc";
-import { Search, Mail, Phone, MapPin, Copy, History, Tag, Paperclip, Plus } from "lucide-react";
+import { Search, Mail, Phone, MapPin, Copy, History, Tag, Paperclip, Plus, Pill } from "lucide-react";
+import CRMPanel from "@/components/CRMPanel";
 import * as React from "react";
 import { useState, useMemo } from "react";
 import {
@@ -49,6 +50,8 @@ export default function CRM() {
       if (phone && !map.has(phone)) {
         map.set(phone, {
           id: phone,
+          // customerId real (numerico) para abrir o CRM/lembretes do cliente
+          customerId: Number((conv as any).customerId) || null,
           name: conv.customerName || `Cliente ${phone.slice(-4)}`,
           phone: phone,
           email: null,
@@ -69,6 +72,12 @@ export default function CRM() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
   const [showCustomerDetails, setShowCustomerDetails] = useState(false);
+  // [CRM-INTERLINK] mesmos tratamentos/lembretes do atendimento (/agent/messages)
+  const [crmCustomer, setCrmCustomer] = useState<{
+    id: number;
+    name: string;
+    phone: string;
+  } | null>(null);
   
   // Formulário novo cliente
   const [isCustomerDialogOpen, setIsCustomerDialogOpen] = useState(false);
@@ -127,6 +136,21 @@ export default function CRM() {
   const openCustomerDetails = (customer: unknown) => {
     setSelectedCustomer(customer);
     setShowCustomerDetails(true);
+  };
+
+  // Abrir o mesmo CRM do atendimento (tratamentos/lembretes de medicamentos)
+  const openCrmReminders = (customer: any) => {
+    const id = Number(customer?.customerId);
+    if (!id) {
+      toast.error("Cliente sem cadastro no CRM");
+      return;
+    }
+    setShowCustomerDetails(false);
+    setCrmCustomer({
+      id,
+      name: customer?.name || "Cliente",
+      phone: customer?.phone || "",
+    });
   };
 
   // Copiar telefone
@@ -491,12 +515,33 @@ export default function CRM() {
             )}
 
             <DialogFooter>
+              <Button
+                variant="outline"
+                className="mr-auto"
+                onClick={() => openCrmReminders(selectedCustomer)}
+              >
+                <Pill className="w-4 h-4 mr-2" />
+                Lembretes / Medicamentos
+              </Button>
               <Button variant="outline" onClick={() => setShowCustomerDetails(false)}>
                 Fechar
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {/* [CRM-INTERLINK] Mesmo painel usado no atendimento (/agent/messages) */}
+        {crmCustomer ? (
+          <CRMPanel
+            customerId={crmCustomer.id}
+            customerName={crmCustomer.name}
+            customerPhone={crmCustomer.phone}
+            open={!!crmCustomer}
+            onOpenChange={open => {
+              if (!open) setCrmCustomer(null);
+            }}
+          />
+        ) : null}
       </div>
     </FarmaDashboardLayout>
   );
