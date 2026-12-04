@@ -597,6 +597,31 @@ export const conversationsRouter = router({
         .set({ unreadCount: sql<number>`GREATEST(${conversations.unreadCount} + 1, 1)` })
         .where(eq(conversations.id, numericId));
 
+      // [UNREAD-REAL] antes só subia o contador e todas as mensagens continuavam
+      // readAt preenchido (o /mark-read anterior). Agora a última mensagem inbound
+      // volta a readAt=null, então é "não lida" de verdade (e ancora o scroll).
+      try {
+        const [lastInbound] = await db
+          .select({ id: conversationMessages.id })
+          .from(conversationMessages)
+          .where(
+            and(
+              eq(conversationMessages.conversationId, numericId),
+              eq(conversationMessages.senderType, "customer")
+            )
+          )
+          .orderBy(desc(conversationMessages.id))
+          .limit(1);
+        if (lastInbound?.id) {
+          await db
+            .update(conversationMessages)
+            .set({ readAt: null })
+            .where(eq(conversationMessages.id, lastInbound.id));
+        }
+      } catch {
+        // readAt é opcional; o contador já foi atualizado
+      }
+
       const [updated] = await db
         .select({ unreadCount: conversations.unreadCount })
         .from(conversations)

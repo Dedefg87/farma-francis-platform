@@ -174,7 +174,28 @@ export default function AgentMessages() {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [selectedMsgId, setSelectedMsgId] = useState<number | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  const manuallyMarkedUnreadRef = useRef<Set<string>>(new Set());
+  // [UNREAD-PERSIST] restaura marcações "não lida" do sessionStorage (antes só em memória,
+  // e o auto-marcar-lida no reload apagava o badge)
+  const manuallyMarkedUnreadRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem('manuallyMarkedUnread');
+        return raw ? new Set<string>(JSON.parse(raw)) : new Set<string>();
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+  const persistManuallyMarkedUnread = useCallback(() => {
+    try {
+      sessionStorage.setItem(
+        'manuallyMarkedUnread',
+        JSON.stringify([...manuallyMarkedUnreadRef.current])
+      );
+    } catch {
+      /* noop */
+    }
+  }, []);
   const suppressAutoSelectRef = useRef(false);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches
@@ -614,6 +635,7 @@ export default function AgentMessages() {
   const markAsUnreadMutation = trpc.conversations.markAsUnread.useMutation({
     onSuccess: () => {
       utils.conversations.list.invalidate();
+      utils.conversations.listActive.invalidate();
     },
     onError: (err) => {
       toast.error(`Erro ao marcar como não lida: ${err.message}`);
@@ -623,6 +645,7 @@ export default function AgentMessages() {
   const handleMarkAsUnread = (id: string) => {
     setCtxMenu(null);
     manuallyMarkedUnreadRef.current.add(id);
+    persistManuallyMarkedUnread();
     markAsUnreadMutation.mutate({ id });
   };
 
@@ -750,6 +773,7 @@ export default function AgentMessages() {
     suppressAutoSelectRef.current = false;
     // Ao selecionar a conversa, reativa o auto-marcar como lida
     manuallyMarkedUnreadRef.current.delete(String(conversationId));
+    persistManuallyMarkedUnread();
     // Bug 2 fix: Persist to sessionStorage
     sessionStorage.setItem('selectedConversationId', String(conversationId));
 
@@ -780,7 +804,7 @@ export default function AgentMessages() {
     } catch (error) {
       console.error("[AgentMessages] Erro ao marcar como lida:", error);
     }
-  }, [utils]);
+  }, [utils, persistManuallyMarkedUnread]);
 
   // Scroll inteligente: só auto-scroll se estiver no final
   const scrollToBottom = useCallback((force = false) => {
@@ -1658,6 +1682,7 @@ export default function AgentMessages() {
               <div
                 className="fixed z-50 min-w-[190px] bg-white rounded-lg shadow-lg border border-gray-200 py-1"
                 style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 120) }}
+                onMouseDown={(e) => { e.stopPropagation(); }}
                 onClick={(e) => { e.stopPropagation(); }}
               >
                 <button
