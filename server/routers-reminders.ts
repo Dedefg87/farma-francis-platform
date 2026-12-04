@@ -1,10 +1,28 @@
 import { z } from "zod";
-import { eq, and, gte, lte, desc, sql, or, inArray } from "drizzle-orm";
-import { reminders, customers, users } from "../drizzle/schema";
+import { eq, and, gte, lte, desc, sql, or, inArray, like } from "drizzle-orm";
+import {
+  reminders,
+  customers,
+  users,
+  customerTreatments,
+} from "../drizzle/schema";
 import { protectedProcedure, adminProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
 import { format, addDays, subDays, startOfDay, endOfDay } from "date-fns";
 import { processRefillReminders } from "./services/refill-reminders";
+import {
+  computeRefillPriority,
+  parseMetadata,
+  toDateKey,
+} from "./services/refill-reminders";
+import { normalizePhone } from "./utils/phone";
+
+/**
+ * Prefixo dos lembretes de contato manual criados pelos atendentes.
+ * Fica separado do prefixo [AUTO] para nao interferir na idempotencia
+ * do envio automatico de reposicao.
+ */
+const CONTACT_ACK_TITLE_PREFIX = "[CONTATO] Reposicao:";
 
 export const remindersRouter = router({
   /**
@@ -13,9 +31,11 @@ export const remindersRouter = router({
    */
   getPending: protectedProcedure
     .input(
-      z.object({
-        limit: z.number().default(10).optional(),
-      }).optional()
+      z
+        .object({
+          limit: z.number().default(10).optional(),
+        })
+        .optional()
     )
     .query(async ({ ctx, input }) => {
       const db = await getDb();
@@ -202,12 +222,18 @@ export const remindersRouter = router({
     .input(
       z.object({
         customerId: z.number(),
-        type: z.enum(["aniversario", "medicamento_vencendo", "follow_up", "renovacao", "custom"]),
+        type: z.enum([
+          "aniversario",
+          "medicamento_vencendo",
+          "follow_up",
+          "renovacao",
+          "custom",
+        ]),
         title: z.string().min(1).max(255),
         description: z.string().optional(),
         eventDate: z.string(), // ISO date
         daysBefore: z.number().default(0).optional(),
-        metadata: z.record(z.any()).optional(),
+        metadata: z.record(z.string(), z.any()).optional(),
         assignedAgentId: z.number().optional(), // Admin pode atribuir a outro atendente
       })
     )
@@ -255,14 +281,26 @@ export const remindersRouter = router({
    */
   listAll: adminProcedure
     .input(
-      z.object({
-        page: z.number().default(1),
-        pageSize: z.number().default(20),
-        status: z.enum(["pendente", "dispensado", "adiado", "expirado"]).optional(),
-        type: z.enum(["aniversario", "medicamento_vencendo", "follow_up", "renovacao", "custom"]).optional(),
-        agentId: z.number().optional(),
-        customerId: z.number().optional(),
-      }).optional()
+      z
+        .object({
+          page: z.number().default(1),
+          pageSize: z.number().default(20),
+          status: z
+            .enum(["pendente", "dispensado", "adiado", "expirado"])
+            .optional(),
+          type: z
+            .enum([
+              "aniversario",
+              "medicamento_vencendo",
+              "follow_up",
+              "renovacao",
+              "custom",
+            ])
+            .optional(),
+          agentId: z.number().optional(),
+          customerId: z.number().optional(),
+        })
+        .optional()
     )
     .query(async ({ input }) => {
       const db = await getDb();
@@ -276,9 +314,11 @@ export const remindersRouter = router({
       if (input?.status) conditions.push(eq(reminders.status, input.status));
       if (input?.type) conditions.push(eq(reminders.type, input.type));
       if (input?.agentId) conditions.push(eq(reminders.agentId, input.agentId));
-      if (input?.customerId) conditions.push(eq(reminders.customerId, input.customerId));
+      if (input?.customerId)
+        conditions.push(eq(reminders.customerId, input.customerId));
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
       const [totalResult] = await db
         .select({ count: sql`count(*)` })
@@ -306,6 +346,249 @@ export const remindersRouter = router({
         reminders: results,
         pagination: { total, totalPages, currentPage: page, pageSize },
       };
+    }),
+
+  /**
+   * Lembretes de reposicao exibidos no painel do atendente.
+   *
+   * Le direto de customer_treatments (fonte preenchida no CRM), portanto
+   * funciona mesmo quando o aviso automatico do WhatsApp ainda nao foi
+   * enviado. Cada atendente pode concluir o contato individualmente; a
+   * conclusao fica registrada em `reminders` com o prefixo [CONTATO].
+   */
+  listRefillAlerts: protectedProcedure
+    .input(
+      z
+        .object({
+          daysAhead: z.number().min(0).max(60).default(7),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const daysAhead = input?.daysAhead ?? 7;
+      const now = new Date();
+      const windowStart = startOfDay(subDays(now, 30));
+      const windowEnd = endOfDay(addDays(now, daysAhead));
+
+      const rows = await db
+        .select({
+          treatment: customerTreatments,
+          customer: customers,
+        })
+        .from(customerTreatments)
+        .innerJoin(customers, eq(customerTreatments.customerId, customers.id))
+        .where(
+          and(
+            eq(customerTreatments.isActive, 1),
+            gte(customerTreatments.dataFimPrevisto, windowStart),
+            lte(customerTreatments.dataFimPrevisto, windowEnd)
+          )
+        )
+        .orderBy(customerTreatments.dataFimPrevisto);
+
+      // Conclusoes do proprio atendente (um registro por tratamento/ciclo).
+      const acks = await db
+        .select({ metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.type, "medicamento_vencendo"),
+            like(reminders.title, `${CONTACT_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const ackKeys = new Set<string>();
+      for (const ack of acks) {
+        const meta = parseMetadata(ack.metadata);
+        const treatmentId = Number(meta.treatmentId);
+        const dateKey = String(meta.dataFimPrevisto || "");
+        if (Number.isFinite(treatmentId) && dateKey) {
+          ackKeys.add(`${treatmentId}:${dateKey}`);
+        }
+      }
+
+      const alerts: Array<{
+        treatmentId: number;
+        customerId: number;
+        customerName: string;
+        customerPhone: string;
+        customerStatus: string;
+        medication: string;
+        posologiaDiaria: number | null;
+        qtdCaixa: number | null;
+        dataFimPrevisto: string;
+        daysLeft: number;
+        priority: "critica" | "alta" | "media" | "baixa";
+      }> = [];
+
+      for (const row of rows) {
+        if (!normalizePhone(row.customer.phone)) continue;
+        if (
+          row.customer.status === "blocked" ||
+          row.customer.status === "inactive"
+        ) {
+          continue;
+        }
+
+        const endDate = new Date(row.treatment.dataFimPrevisto as any);
+        if (Number.isNaN(endDate.getTime())) continue;
+
+        const dateKey = toDateKey(endDate);
+        if (ackKeys.has(`${row.treatment.id}:${dateKey}`)) continue;
+
+        alerts.push({
+          treatmentId: row.treatment.id,
+          customerId: row.customer.id,
+          customerName: row.customer.name,
+          customerPhone: row.customer.phone || "",
+          customerStatus: row.customer.status,
+          medication: row.treatment.nomeMedicamento,
+          posologiaDiaria: row.treatment.posologiaDiaria,
+          qtdCaixa: row.treatment.qtdCaixa,
+          dataFimPrevisto: dateKey,
+          daysLeft: Math.ceil((endDate.getTime() - now.getTime()) / 86_400_000),
+          priority: computeRefillPriority(endDate, now),
+        });
+      }
+
+      return alerts.sort((a, b) =>
+        a.dataFimPrevisto.localeCompare(b.dataFimPrevisto)
+      );
+    }),
+
+  /** Marca um lembrete de reposicao como concluido para o atendente atual. */
+  acknowledgeRefillAlert: protectedProcedure
+    .input(
+      z.object({
+        treatmentId: z.number(),
+        customerId: z.number(),
+        eventDate: z.string(),
+        medication: z.string().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const eventDate = new Date(input.eventDate);
+      if (Number.isNaN(eventDate.getTime())) {
+        throw new Error("Data do lembrete invalida");
+      }
+      const dateKey = toDateKey(eventDate);
+
+      const [treatment] = await db
+        .select({
+          id: customerTreatments.id,
+          customerId: customerTreatments.customerId,
+          isActive: customerTreatments.isActive,
+        })
+        .from(customerTreatments)
+        .where(eq(customerTreatments.id, input.treatmentId))
+        .limit(1);
+
+      if (
+        !treatment ||
+        treatment.customerId !== input.customerId ||
+        treatment.isActive !== 1
+      ) {
+        throw new Error("Tratamento nao encontrado ou inativo");
+      }
+
+      const existing = await db
+        .select({ id: reminders.id, metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.customerId, input.customerId),
+            eq(reminders.type, "medicamento_vencendo"),
+            like(reminders.title, `${CONTACT_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const already = existing.some(row => {
+        const meta = parseMetadata(row.metadata);
+        return (
+          Number(meta.treatmentId) === input.treatmentId &&
+          String(meta.dataFimPrevisto) === dateKey
+        );
+      });
+
+      if (already) return { success: true, already: true };
+
+      await db.insert(reminders).values({
+        agentId: ctx.user.id,
+        customerId: input.customerId,
+        type: "medicamento_vencendo",
+        priority: computeRefillPriority(eventDate, new Date()),
+        title: `${CONTACT_ACK_TITLE_PREFIX} ${input.medication || ""}`
+          .trim()
+          .slice(0, 255),
+        description: "Atendente concluiu o contato de reposicao com o cliente.",
+        eventDate,
+        daysBefore: 0,
+        metadata: {
+          source: "agent_refill_ack",
+          treatmentId: input.treatmentId,
+          dataFimPrevisto: dateKey,
+        },
+        status: "dispensado",
+        dismissedAt: new Date(),
+      });
+
+      return { success: true, already: false };
+    }),
+
+  /** Desfaz a conclusao de um lembrete (usado no "Desfazer" do toast). */
+  undoRefillAck: protectedProcedure
+    .input(
+      z.object({
+        treatmentId: z.number(),
+        customerId: z.number(),
+        eventDate: z.string(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const eventDate = new Date(input.eventDate);
+      if (Number.isNaN(eventDate.getTime())) {
+        throw new Error("Data do lembrete invalida");
+      }
+      const dateKey = toDateKey(eventDate);
+
+      const rows = await db
+        .select({ id: reminders.id, metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.customerId, input.customerId),
+            eq(reminders.type, "medicamento_vencendo"),
+            like(reminders.title, `${CONTACT_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const ids = rows
+        .filter(row => {
+          const meta = parseMetadata(row.metadata);
+          return (
+            Number(meta.treatmentId) === input.treatmentId &&
+            String(meta.dataFimPrevisto) === dateKey
+          );
+        })
+        .map(row => row.id);
+
+      if (ids.length > 0) {
+        await db.delete(reminders).where(inArray(reminders.id, ids));
+      }
+
+      return { success: true, removed: ids.length };
     }),
 
   /**
@@ -376,8 +659,14 @@ export const remindersRouter = router({
           eq(reminders.agentId, agentId),
           eq(reminders.priority, "critica"),
           or(
-            and(eq(reminders.status, "pendente"), lte(reminders.eventDate, today)),
-            and(eq(reminders.status, "adiado"), lte(reminders.snoozedUntil, now))
+            and(
+              eq(reminders.status, "pendente"),
+              lte(reminders.eventDate, today)
+            ),
+            and(
+              eq(reminders.status, "adiado"),
+              lte(reminders.snoozedUntil, now)
+            )
           )
         )
       );
@@ -410,9 +699,14 @@ function toIsoSafe(value: unknown): string | null {
 /**
  * Calcula prioridade baseada no tipo e proximidade da data
  */
-function calculatePriority(type: string, eventDate: Date): "critica" | "alta" | "media" | "baixa" {
+function calculatePriority(
+  type: string,
+  eventDate: Date
+): "critica" | "alta" | "media" | "baixa" {
   const now = new Date();
-  const diffDays = Math.ceil((eventDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = Math.ceil(
+    (eventDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
+  );
 
   switch (type) {
     case "aniversario":

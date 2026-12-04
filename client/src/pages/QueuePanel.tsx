@@ -13,6 +13,7 @@ import {
 import { Pause, Coffee, Utensils, Clock, Play } from 'lucide-react';
 import PauseModal from '@/components/PauseModal';
 import AgentTopBar from '@/components/AgentTopBar';
+import RefillRemindersPanel from '@/components/RefillRemindersPanel';
 
 // Mensagens motivacionais que mudam a cada dia
 const motivationalQuotes = [
@@ -76,7 +77,10 @@ export default function QueuePanel() {
     } catch (error: unknown) {
       toast({
         title: 'Erro ao finalizar pausa',
-        description: error.message || 'Não foi possível finalizar a pausa.',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Não foi possível finalizar a pausa.',
         variant: 'destructive',
       });
     }
@@ -127,7 +131,7 @@ export default function QueuePanel() {
               Bem-vindo, {user?.name || 'Agente'}!
             </h1>
             <p className="text-sm text-gray-600">
-              Painel de Filas - Gerencie seus atendimentos
+              Lembretes de reposição e filas de atendimento
             </p>
           </div>
 
@@ -204,77 +208,97 @@ export default function QueuePanel() {
           onPauseStarted={() => refetchPause()}
         />
 
-        {/* Lista de Filas */}
-        <div>
-          <h2 className="text-xl font-semibold text-gray-900 mb-4">
-            Filas Disponíveis
-          </h2>
-          
-          {queuesLoading ? (
-            <div className="flex items-center justify-center py-8">
-              <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#D32F2F]"></div>
-            </div>
-          ) : queues && queues.length > 0 ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {queues.map((queue) => (
-                <Card key={queue.id} className="p-4 md:p-6 bg-white hover:shadow-lg transition-shadow">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-lg font-semibold text-gray-900">
-                      {queue.name}
-                    </h3>
-                    <span className="px-3 py-1 bg-green-100 text-green-700 text-sm font-medium rounded-full">
-                      {queue.status === 'active' ? 'Ativa' : 'Inativa'}
-                    </span>
-                  </div>
-                  {queue.description && (
-                    <p className="text-sm text-gray-600 mb-4">{queue.description}</p>
-                  )}
-                  <div className="space-y-2 text-sm text-gray-600">
-                    <div className="flex justify-between">
-                      <span>Aguardando:</span>
-                      <span className="font-semibold">{queue.stats.waiting}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Em atendimento:</span>
-                      <span className="font-semibold">{queue.stats.active}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Agentes online:</span>
-                      <span className="font-semibold">{queue.stats.agentsOnline}</span>
-                    </div>
-                  </div>
-                  <Button
-                    className="w-full mt-4 min-h-[44px] bg-[#D32F2F] hover:bg-[#B71C1C]"
-                    onClick={() => {
-                      joinQueue.mutate({ queueId: queue.id }, {
-                        onSuccess: () => {
-                          toast({
-                            title: "Sucesso!",
-                            description: `Você entrou na fila: ${queue.name}`,
-                          });
-                        },
-                        onError: (error) => {
-                          toast({
-                            title: "Erro",
-                            description: `Erro ao entrar na fila: ${error.message}`,
-                            variant: "destructive",
-                          });
-                        }
-                      });
-                    }}
-                    disabled={joinQueue.isPending}
-                  >
-                    {joinQueue.isPending ? 'Entrando...' : 'Entrar na Fila'}
-                  </Button>
-                </Card>
-              ))}
-            </div>
-          ) : (
-            <Card className="p-12 bg-white text-center">
-              <p className="text-gray-500">Nenhuma fila disponível no momento.</p>
-            </Card>
-          )}
+        {/* Lembretes de reposição (painel principal) */}
+        <div className="mb-8">
+          <RefillRemindersPanel />
         </div>
+
+        {/* Filas de atendimento (secundário) */}
+        <details className="group rounded-xl border bg-white shadow-sm">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
+            <div>
+              <h2 className="text-base font-semibold text-gray-900">
+                Filas de atendimento
+              </h2>
+              <p className="text-xs text-gray-500">
+                Entrar em uma fila para receber atendimentos
+              </p>
+            </div>
+            <span className="text-sm font-medium text-[#D32F2F] group-open:hidden">
+              Mostrar
+            </span>
+            <span className="hidden text-sm font-medium text-[#D32F2F] group-open:inline">
+              Ocultar
+            </span>
+          </summary>
+
+          <div className="border-t p-4">
+            {queuesLoading ? (
+              <div className="flex items-center justify-center py-8">
+                <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#D32F2F]"></div>
+              </div>
+            ) : queues && queues.length > 0 ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {queues.map((queue) => (
+                  <Card key={queue.id} className="p-4 md:p-6 bg-white hover:shadow-lg transition-shadow">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-lg font-semibold text-gray-900">
+                        {queue.name}
+                      </h3>
+                      <span className="px-3 py-1 bg-green-100 text-green-700 text-sm font-medium rounded-full">
+                        {queue.status === 'active' ? 'Ativa' : 'Inativa'}
+                      </span>
+                    </div>
+                    {queue.description && (
+                      <p className="text-sm text-gray-600 mb-4">{queue.description}</p>
+                    )}
+                    <div className="space-y-2 text-sm text-gray-600">
+                      <div className="flex justify-between">
+                        <span>Aguardando:</span>
+                        <span className="font-semibold">{queue.stats.waiting}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Em atendimento:</span>
+                        <span className="font-semibold">{queue.stats.active}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Agentes online:</span>
+                        <span className="font-semibold">{queue.stats.agentsOnline}</span>
+                      </div>
+                    </div>
+                    <Button
+                      className="w-full mt-4 min-h-[44px] bg-[#D32F2F] hover:bg-[#B71C1C]"
+                      onClick={() => {
+                        joinQueue.mutate({ queueId: queue.id }, {
+                          onSuccess: () => {
+                            toast({
+                              title: "Sucesso!",
+                              description: `Você entrou na fila: ${queue.name}`,
+                            });
+                          },
+                          onError: (error) => {
+                            toast({
+                              title: "Erro",
+                              description: `Erro ao entrar na fila: ${error.message}`,
+                              variant: "destructive",
+                            });
+                          }
+                        });
+                      }}
+                      disabled={joinQueue.isPending}
+                    >
+                      {joinQueue.isPending ? 'Entrando...' : 'Entrar na Fila'}
+                    </Button>
+                  </Card>
+                ))}
+              </div>
+            ) : (
+              <Card className="p-8 bg-white text-center">
+                <p className="text-gray-500">Nenhuma fila disponível no momento.</p>
+              </Card>
+            )}
+          </div>
+        </details>
         </div>
       </div>
     </>
