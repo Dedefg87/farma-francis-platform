@@ -23,7 +23,7 @@ import {
   customFieldDefinitions,
   customFieldValues,
 } from "../drizzle/schema.js";
-import { like, eq, and, desc, gte, lte, sql, or } from "drizzle-orm";
+import { like, eq, and, desc, gte, lte, sql, or, inArray } from "drizzle-orm";
 import {
   fireAndForget,
   appendCrmAuditLog,
@@ -47,32 +47,31 @@ export const customersRouter = router({
   // CLIENTES (CUSTOMERS)
   // ========================================
 
-  // Listar todos os clientes
+  // Listar todos os clientes (com resumo dos tratamentos cadastrados)
   list: protectedProcedure
-    .input(z.object({
-      page: z.number().min(1).default(1),
-      pageSize: z.number().min(1).max(100).default(20),
-      search: z.string().optional(),
-    }).optional())
+    .input(
+      z
+        .object({
+          page: z.number().min(1).default(1),
+          pageSize: z.number().min(1).max(100).default(20),
+          search: z.string().optional(),
+          status: z.enum(["active", "inactive", "blocked"]).optional(),
+        })
+        .optional()
+    )
     .query(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
       const page = input?.page ?? 1;
       const pageSize = input?.pageSize ?? 20;
-      const search = input?.search;
+      const search = input?.search?.trim();
+      const status = input?.status;
       const offset = (page - 1) * pageSize;
 
-      // Count total
-      const countResult = await db.select({ count: sql`count(*)` }).from(customers);
-      const total = Number(countResult[0]?.count || 0);
-      const totalPages = Math.ceil(total / pageSize);
-
-      // Fetch paginated data
-      let query = db.select().from(customers);
-      
+      const conditions = [];
       if (search) {
-        query = query.where(
+        conditions.push(
           or(
             like(customers.name, `%${search}%`),
             like(customers.email, `%${search}%`),
@@ -80,14 +79,109 @@ export const customersRouter = router({
           )
         );
       }
+      if (status) {
+        conditions.push(eq(customers.status, status));
+      }
+      const whereClause = conditions.length ? and(...conditions) : undefined;
 
-      const result = await query
+      // Count total respeitando os filtros
+      const countResult = whereClause
+        ? await db
+            .select({ count: sql`count(*)` })
+            .from(customers)
+            .where(whereClause)
+        : await db.select({ count: sql`count(*)` }).from(customers);
+      const total = Number(countResult[0]?.count || 0);
+      const totalPages = Math.ceil(total / pageSize);
+
+      // Fetch paginated data
+      const baseQuery = db.select().from(customers);
+      const result = await (
+        whereClause ? baseQuery.where(whereClause) : baseQuery
+      )
         .limit(pageSize)
         .offset(offset)
         .orderBy(desc(customers.id));
 
+      // Resumo dos tratamentos ativos cadastrados pelos atendentes.
+      const ids = result.map(c => c.id);
+      const treatmentRows = ids.length
+        ? await db
+            .select({
+              customerId: customerTreatments.customerId,
+              dataFimPrevisto: customerTreatments.dataFimPrevisto,
+              dataUltimaCompra: customerTreatments.dataUltimaCompra,
+            })
+            .from(customerTreatments)
+            .where(
+              and(
+                inArray(customerTreatments.customerId, ids),
+                eq(customerTreatments.isActive, 1)
+              )
+            )
+        : [];
+
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+
+      type TreatmentSummary = {
+        treatmentsCount: number;
+        nextRefillDate: Date | null;
+        overdueTreatments: number;
+        lastPurchaseDate: Date | null;
+      };
+      const summaryByCustomer = new Map<number, TreatmentSummary>();
+
+      for (const row of treatmentRows) {
+        let summary = summaryByCustomer.get(row.customerId);
+        if (!summary) {
+          summary = {
+            treatmentsCount: 0,
+            nextRefillDate: null,
+            overdueTreatments: 0,
+            lastPurchaseDate: null,
+          };
+          summaryByCustomer.set(row.customerId, summary);
+        }
+
+        summary.treatmentsCount += 1;
+
+        if (row.dataFimPrevisto) {
+          const end = new Date(row.dataFimPrevisto);
+          if (Number.isFinite(end.getTime())) {
+            if (end.getTime() < startOfToday.getTime()) {
+              summary.overdueTreatments += 1;
+            } else if (
+              !summary.nextRefillDate ||
+              end.getTime() < summary.nextRefillDate.getTime()
+            ) {
+              summary.nextRefillDate = end;
+            }
+          }
+        }
+
+        if (row.dataUltimaCompra) {
+          const purchase = new Date(row.dataUltimaCompra);
+          if (
+            Number.isFinite(purchase.getTime()) &&
+            (!summary.lastPurchaseDate ||
+              purchase.getTime() > summary.lastPurchaseDate.getTime())
+          ) {
+            summary.lastPurchaseDate = purchase;
+          }
+        }
+      }
+
       return {
-        customers: result.map(c => ({ customer: c })),
+        customers: result.map(c => ({
+          customer: c,
+          ...(summaryByCustomer.get(c.id) ?? {
+            treatmentsCount: 0,
+            nextRefillDate: null,
+            overdueTreatments: 0,
+            lastPurchaseDate: null,
+          }),
+        })),
         pagination: {
           total,
           totalPages,
@@ -95,6 +189,102 @@ export const customersRouter = router({
           pageSize,
         },
       };
+    }),
+
+  // Indicadores gerais do CRM (cards do topo da página /crm)
+  stats: protectedProcedure.query(async () => {
+    const db = await getDb();
+    if (!db) throw new Error("Database not available");
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const inSevenDays = new Date(today);
+    inSevenDays.setDate(inSevenDays.getDate() + 7);
+
+    const [customerAgg] = await db
+      .select({ total: sql`count(*)` })
+      .from(customers);
+    const [activeAgg] = await db
+      .select({ total: sql`count(*)` })
+      .from(customers)
+      .where(eq(customers.status, "active"));
+    const [treatmentAgg] = await db
+      .select({
+        activeTreatments: sql`count(*)`,
+        customersWithTreatments: sql`count(distinct ${customerTreatments.customerId})`,
+        overdueTreatments: sql`sum(case when ${customerTreatments.dataFimPrevisto} < ${today} then 1 else 0 end)`,
+        upcomingTreatments: sql`sum(case when ${customerTreatments.dataFimPrevisto} >= ${today} and ${customerTreatments.dataFimPrevisto} <= ${inSevenDays} then 1 else 0 end)`,
+      })
+      .from(customerTreatments)
+      .where(eq(customerTreatments.isActive, 1));
+
+    return {
+      totalCustomers: Number(customerAgg?.total || 0),
+      activeCustomers: Number(activeAgg?.total || 0),
+      customersWithTreatments: Number(
+        treatmentAgg?.customersWithTreatments || 0
+      ),
+      activeTreatments: Number(treatmentAgg?.activeTreatments || 0),
+      overdueTreatments: Number(treatmentAgg?.overdueTreatments || 0),
+      upcomingTreatments: Number(treatmentAgg?.upcomingTreatments || 0),
+    };
+  }),
+
+  // Cadastrar cliente manualmente (admin/atendente)
+  create: protectedProcedure
+    .input(
+      z.object({
+        name: z.string().min(1),
+        email: z.string().optional(),
+        phone: z.string().optional(),
+        cpfCnpj: z.string().optional(),
+        address: z.string().optional(),
+        city: z.string().optional(),
+        state: z.string().max(2).optional(),
+        zipCode: z.string().optional(),
+        status: z.enum(["active", "inactive", "blocked"]).optional(),
+        notes: z.string().optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const phone = input.phone ? formatPhoneBR(input.phone) : "";
+      if (input.phone && !phone) {
+        throw new Error("Telefone inválido");
+      }
+
+      if (phone) {
+        const existing = await db
+          .select({ id: customers.id })
+          .from(customers)
+          .where(eq(customers.phone, phone))
+          .limit(1);
+        if (existing[0]) {
+          throw new Error("Já existe um cliente com este telefone");
+        }
+      }
+
+      const inserted = await db
+        .insert(customers)
+        .values({
+          name: input.name.trim(),
+          email: input.email?.trim() || null,
+          phone: phone || null,
+          cpfCnpj: input.cpfCnpj?.trim() || null,
+          address: input.address?.trim() || null,
+          city: input.city?.trim() || null,
+          state: input.state?.trim().toUpperCase() || null,
+          zipCode: input.zipCode?.trim() || null,
+          status: input.status ?? "active",
+          notes: input.notes?.trim() || null,
+          source: "manual",
+          createdBy: ctx.user.id,
+        })
+        .$returningId();
+
+      return { id: inserted[0]?.id, success: true };
     }),
 
   // Buscar cliente por telefone (normalizado)
@@ -134,9 +324,10 @@ export const customersRouter = router({
 
       // Verificar se já existe com busca flexível (variantes)
       const phoneVariants = generatePhoneVariants(input.phone);
-      const phoneCondition = phoneVariants.length > 1
-        ? or(...phoneVariants.map(v => eq(customers.phone, v)))
-        : eq(customers.phone, phoneVariants[0]);
+      const phoneCondition =
+        phoneVariants.length > 1
+          ? or(...phoneVariants.map(v => eq(customers.phone, v)))
+          : eq(customers.phone, phoneVariants[0]);
 
       const existing = await db
         .select()
@@ -1213,8 +1404,18 @@ export const customersRouter = router({
           .optional()
       )
       .query(async ({ ctx, input }) => {
-      console.log('[customers.list] ctx.user:', ctx.user?.username, '| role:', ctx.user?.role);
-      console.log('[customers.list] ctx.user:', ctx.user?.username, '| role:', ctx.user?.role);
+        console.log(
+          "[customers.list] ctx.user:",
+          ctx.user?.username,
+          "| role:",
+          ctx.user?.role
+        );
+        console.log(
+          "[customers.list] ctx.user:",
+          ctx.user?.username,
+          "| role:",
+          ctx.user?.role
+        );
         const db = await getDb();
         if (!db) throw new Error("Database not available");
 
