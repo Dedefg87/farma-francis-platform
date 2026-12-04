@@ -71,12 +71,22 @@ export function useRemindersOnLogin() {
     setShowModal(false);
   }, []);
 
+  // Reset ao deslogar: permite que o processamento de reposição rode de novo
+  // no próximo login (o servidor garante a idempotência).
+  const resetReminders = useCallback(() => {
+    runningRef.current = false;
+    setHasChecked(false);
+    setShowModal(false);
+    setReminders([]);
+  }, []);
+
   return {
     showModal,
     reminders,
     onClose: closeModal,
     onAllDismissed: handleAllDismissed,
     checkReminders,
+    resetReminders,
   };
 }
 
@@ -85,7 +95,14 @@ export function useRemindersOnLogin() {
  * Deve ser colocado dentro do AuthProvider
  */
 export function ReminderLoginProvider({ children }: { children: React.ReactNode }) {
-  const { showModal, reminders, onClose, onAllDismissed, checkReminders } = useRemindersOnLogin();
+  const {
+    showModal,
+    reminders,
+    onClose,
+    onAllDismissed,
+    checkReminders,
+    resetReminders,
+  } = useRemindersOnLogin();
   const { isAuthenticated, isLoading } = useAuth();
 
   useEffect(() => {
@@ -96,13 +113,9 @@ export function ReminderLoginProvider({ children }: { children: React.ReactNode 
 
   useEffect(() => {
     if (!isAuthenticated) {
-      // Reset state quando desloga: ao logar de novo, o processamento de
-      // reposição roda outra vez (o servidor garante a idempotência).
-      setHasChecked(false);
-      setShowModal(false);
-      setReminders([]);
+      resetReminders();
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, resetReminders]);
 
   return (
     <>

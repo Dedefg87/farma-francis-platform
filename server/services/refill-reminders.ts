@@ -122,11 +122,54 @@ export function buildRefillMessage(input: {
   ].join("\n");
 }
 
-function priorityFor(endDate: Date, now: Date): "critica" | "alta" | "media" | "baixa" {
+export type RefillPriority = "critica" | "alta" | "media" | "baixa";
+
+export function computeRefillPriority(endDate: Date, now: Date): RefillPriority {
   const daysLeft = Math.ceil((endDate.getTime() - now.getTime()) / 86_400_000);
   if (daysLeft <= 3) return "critica";
   if (daysLeft <= 7) return "alta";
   return "media";
+}
+
+export function refillKey(customerId: number, dateKey: string): string {
+  return `${customerId}:${dateKey}`;
+}
+
+export function buildRefillTitle(medication?: string | null): string {
+  return `${AUTO_REFILL_TITLE_PREFIX} ${String(medication || "").trim()}`.slice(0, 255);
+}
+
+/**
+ * So avisamos clientes com telefone valido (nao-LID) e que nao estao
+ * bloqueados/inativos. `whatsappOptIn` nao e exigido: e uma mensagem
+ * transacional de reposicao para quem ja comprou.
+ */
+export function isEligibleRefillCustomer(input: {
+  phone?: string | null;
+  status?: string | null;
+}): boolean {
+  if (!normalizePhone(input.phone)) return false;
+  if (input.status === "blocked" || input.status === "inactive") return false;
+  return true;
+}
+
+/** Verdadeiro quando a data prevista ja entrou na janela de envio. */
+export function isSendDue(eventDate: unknown, sendBeforeKey: string): boolean {
+  const key = toDateKey(eventDate);
+  return !!key && key <= sendBeforeKey;
+}
+
+/** Janelas de data usadas pela criacao e pelo envio (UTC). */
+export function getRefillWindows(now = new Date()) {
+  const today = startOfUTCDay(now);
+  const sendBefore = addDays(today, SEND_BEFORE_DAYS + 1);
+  return {
+    today,
+    windowStart: addDays(today, -OVERDUE_GRACE_DAYS),
+    windowEnd: addDays(today, LOOKAHEAD_DAYS + 1),
+    sendBefore,
+    sendBeforeKey: toDateKey(sendBefore),
+  };
 }
 
 function affectedRows(result: any): number {
@@ -146,6 +189,207 @@ async function getSystemAgentId(): Promise<number | null> {
   return admin?.id ?? null;
 }
 
+export type RefillTreatmentInput = {
+  id: number;
+  customerId: number;
+  medication: string | null;
+  dataFimPrevisto: unknown;
+  isActive: number;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  customerStatus?: string | null;
+};
+
+export type RefillReferencedTreatment = {
+  id: number;
+  isActive: number;
+  dataFimPrevisto: unknown;
+};
+
+export type RefillPlanItem = {
+  customerId: number;
+  treatmentId: number;
+  dateKey: string;
+  /** A coluna reminders.event_date é DATE no modo Date do drizzle. */
+  eventDate: Date;
+  medication: string | null;
+  title: string;
+  message: string;
+  priority: RefillPriority;
+  metadata: Record<string, unknown>;
+};
+
+export type RefillPlan = {
+  /** Lembretes pendentes/adiados de um ciclo que nao existe mais. */
+  expireReminderIds: number[];
+  /** Lembretes expirados que podem ser reaproveitados (telefone corrigido). */
+  reuse: Array<RefillPlanItem & { reminderId: number }>;
+  /** Lembretes que precisam ser inseridos. */
+  create: RefillPlanItem[];
+};
+
+/**
+ * Decisao pura (sem banco) do que fazer com os lembretes automaticos.
+ *
+ * Regras:
+ *  - Mensagem unica por (cliente + dataFimPrevisto). Varios medicamentos com
+ *    a mesma data nao geram varias mensagens.
+ *  - Se o tratamento mudou de ciclo (nova compra / nova data) ou foi
+ *    desativado, o lembrete pendente antigo e expirado.
+ *  - Cliente sem telefone valido / bloqueado / inativo nao gera lembrete.
+ *  - Um lembrete expirado pode ser reaproveitado para o mesmo ciclo quando o
+ *    telefone do cliente for corrigido.
+ */
+export function planRefillReminders(input: {
+  treatments: RefillTreatmentInput[];
+  existing: ExistingRefill[];
+  referencedTreatments: RefillReferencedTreatment[];
+  now: Date;
+}): RefillPlan {
+  const referencedById = new Map(
+    input.referencedTreatments.map(t => [t.id, t])
+  );
+
+  const expireReminderIds: number[] = [];
+  const usableByKey = new Map<string, ExistingRefill>();
+
+  for (const row of input.existing) {
+    const meta = parseMetadata(row.metadata);
+    const treatmentId = Number(meta.treatmentId);
+    const treatment = Number.isFinite(treatmentId)
+      ? referencedById.get(treatmentId)
+      : undefined;
+
+    if (row.status === "pendente" || row.status === "adiado") {
+      const currentKey = treatment ? toDateKey(treatment.dataFimPrevisto) : "";
+      const rowKey = toDateKey(row.eventDate);
+      if (!treatment || treatment.isActive !== 1 || currentKey !== rowKey) {
+        expireReminderIds.push(row.id);
+        continue;
+      }
+    }
+
+    const key = refillKey(row.customerId, toDateKey(row.eventDate));
+    const current = usableByKey.get(key);
+    // Prefere uma linha que NAO esta expirada (ex.: dispensado/pendente).
+    if (!current || (current.status === "expirado" && row.status !== "expirado")) {
+      usableByKey.set(key, row);
+    }
+  }
+
+  const reuse: RefillPlan["reuse"] = [];
+  const create: RefillPlan["create"] = [];
+  const handledKeys = new Set<string>();
+
+  for (const treatment of input.treatments) {
+    if (treatment.isActive !== 1) continue;
+    if (!treatment.dataFimPrevisto) continue;
+
+    const endDate = new Date(treatment.dataFimPrevisto as any);
+    if (Number.isNaN(endDate.getTime())) continue;
+
+    const dateKey = toDateKey(endDate);
+    if (!dateKey) continue;
+
+    if (
+      !isEligibleRefillCustomer({
+        phone: treatment.customerPhone,
+        status: treatment.customerStatus,
+      })
+    ) {
+      continue;
+    }
+
+    const key = refillKey(treatment.customerId, dateKey);
+    if (handledKeys.has(key)) continue;
+    handledKeys.add(key);
+
+    const found = usableByKey.get(key);
+    if (found && found.status !== "expirado") continue;
+
+    const item: RefillPlanItem = {
+      customerId: treatment.customerId,
+      treatmentId: treatment.id,
+      dateKey,
+      eventDate: endDate,
+      medication: treatment.medication,
+      title: buildRefillTitle(treatment.medication),
+      message: buildRefillMessage({
+        customerName: treatment.customerName,
+        medication: treatment.medication,
+        endDate,
+      }),
+      priority: computeRefillPriority(endDate, input.now),
+      metadata: {
+        source: "auto_refill",
+        treatmentId: treatment.id,
+        medicamento: treatment.medication,
+        dataFimPrevisto: dateKey,
+      },
+    };
+
+    if (found && found.status === "expirado") {
+      reuse.push({ reminderId: found.id, ...item });
+    } else {
+      create.push(item);
+    }
+  }
+
+  return { expireReminderIds, reuse, create };
+}
+
+export type RefillSendDecision =
+  | { action: "send"; medication: string | null; endDate: unknown }
+  | {
+      action: "expire";
+      reason:
+        | "treatment_missing"
+        | "treatment_inactive"
+        | "invalid_phone"
+        | "customer_blocked"
+        | "customer_inactive";
+    };
+
+/**
+ * Decisao pura antes de enviar um lembrete (sem banco).
+ * Garante que nunca mandamos mensagem para tratamento removido/desativado,
+ * telefone invalido (LID) ou cliente bloqueado/inativo.
+ */
+export function decideRefillSend(input: {
+  customerPhone?: string | null;
+  customerStatus?: string | null;
+  hasTreatmentReference: boolean;
+  treatment?: {
+    isActive: number;
+    medication: string | null;
+    dataFimPrevisto: unknown;
+  } | null;
+  fallbackEndDate?: unknown;
+}): RefillSendDecision {
+  if (input.hasTreatmentReference) {
+    if (!input.treatment) return { action: "expire", reason: "treatment_missing" };
+    if (input.treatment.isActive !== 1) {
+      return { action: "expire", reason: "treatment_inactive" };
+    }
+  }
+
+  if (!normalizePhone(input.customerPhone)) {
+    return { action: "expire", reason: "invalid_phone" };
+  }
+  if (input.customerStatus === "blocked") {
+    return { action: "expire", reason: "customer_blocked" };
+  }
+  if (input.customerStatus === "inactive") {
+    return { action: "expire", reason: "customer_inactive" };
+  }
+
+  return {
+    action: "send",
+    medication: input.treatment?.medication ?? null,
+    endDate: input.treatment?.dataFimPrevisto ?? input.fallbackEndDate,
+  };
+}
+
 /**
  * Cria/atualiza os lembretes automaticos para tratamentos que estao acabando.
  * Nao envia nada. Retorna quantos foram checados/criados/expirados.
@@ -158,9 +402,7 @@ export async function ensureRefillReminders(options: {
   if (!db) return { checked: 0, created: 0, expired: 0 };
 
   const now = new Date();
-  const today = startOfUTCDay(now);
-  const windowStart = addDays(today, -OVERDUE_GRACE_DAYS);
-  const windowEnd = addDays(today, LOOKAHEAD_DAYS + 1);
+  const { windowStart, windowEnd } = getRefillWindows(now);
 
   const conditions: any[] = [
     eq(customerTreatments.isActive, 1),
@@ -233,123 +475,59 @@ export async function ensureRefillReminders(options: {
           .where(inArray(customerTreatments.id, referencedIds))
       : [];
 
-  const referencedById = new Map(referencedTreatments.map(t => [t.id, t]));
+  const plan = planRefillReminders({
+    treatments,
+    existing,
+    referencedTreatments,
+    now,
+  });
 
-  let expired = 0;
-  const usableByKey = new Map<string, ExistingRefill>();
-
-  for (const row of existing) {
-    const meta = parseMetadata(row.metadata);
-    const treatmentId = Number(meta.treatmentId);
-    const treatment = Number.isFinite(treatmentId)
-      ? referencedById.get(treatmentId)
-      : undefined;
-
-    // Lembrete antigo (tratamento mudou de ciclo / foi desativado): expira para
-    // nao enviar uma mensagem com informacao desatualizada.
-    if (row.status === "pendente" || row.status === "adiado") {
-      const currentKey = treatment ? toDateKey(treatment.dataFimPrevisto) : "";
-      const rowKey = toDateKey(row.eventDate);
-      if (!treatment || treatment.isActive !== 1 || currentKey !== rowKey) {
-        await db
-          .update(reminders)
-          .set({ status: "expirado", updatedAt: now })
-          .where(eq(reminders.id, row.id));
-        expired += 1;
-        continue;
-      }
-    }
-
-    const key = `${row.customerId}:${toDateKey(row.eventDate)}`;
-    const current = usableByKey.get(key);
-    // Prefere uma linha que NAO esta expirada (ex.: dispensado/pendente).
-    if (!current || (current.status === "expirado" && row.status !== "expirado")) {
-      usableByKey.set(key, row);
-    }
+  for (const id of plan.expireReminderIds) {
+    await db
+      .update(reminders)
+      .set({ status: "expirado", updatedAt: now })
+      .where(eq(reminders.id, id));
   }
 
-  let created = 0;
-  // Um cliente pode ter mais de um medicamento com a mesma data prevista.
-  // Nesse caso enviamos apenas UMA mensagem (o texto cita o medicamento do
-  // primeiro tratamento) para nao mandar varias mensagens no mesmo dia.
-  const handledKeys = new Set<string>();
+  for (const item of plan.reuse) {
+    // Telefone pode ter sido corrigido depois; reaproveita a linha.
+    await db
+      .update(reminders)
+      .set({
+        title: item.title,
+        description: item.message,
+        priority: item.priority,
+        status: "pendente",
+        eventDate: item.eventDate,
+        daysBefore: SEND_BEFORE_DAYS,
+        snoozedUntil: null,
+        dismissedAt: null,
+        metadata: item.metadata,
+        updatedAt: now,
+      })
+      .where(eq(reminders.id, item.reminderId));
+  }
 
-  for (const treatment of treatments) {
-    if (!treatment.dataFimPrevisto) continue;
-
-    const endDate = new Date(treatment.dataFimPrevisto as any);
-    if (Number.isNaN(endDate.getTime())) continue;
-
-    const dateKey = toDateKey(endDate);
-    if (!dateKey) continue;
-
-    // Telefone invalido/LID: nao cria lembrete (seria impossivel enviar).
-    if (!normalizePhone(treatment.customerPhone)) continue;
-    if (
-      treatment.customerStatus === "blocked" ||
-      treatment.customerStatus === "inactive"
-    ) {
-      continue;
-    }
-
-    const key = `${treatment.customerId}:${dateKey}`;
-    if (handledKeys.has(key)) continue;
-    handledKeys.add(key);
-
-    const found = usableByKey.get(key);
-
-    if (found && found.status !== "expirado") continue;
-
-    const message = buildRefillMessage({
-      customerName: treatment.customerName,
-      medication: treatment.medication,
-      endDate,
-    });
-
-    const metadata = {
-      source: "auto_refill",
-      treatmentId: treatment.id,
-      medicamento: treatment.medication,
-      dataFimPrevisto: dateKey,
-    };
-
-    if (found && found.status === "expirado") {
-      // Telefone pode ter sido corrigido depois; reaproveita a linha.
-      await db
-        .update(reminders)
-        .set({
-          title: `${AUTO_REFILL_TITLE_PREFIX} ${treatment.medication}`.slice(0, 255),
-          description: message,
-          priority: priorityFor(endDate, now),
-          status: "pendente",
-          eventDate: dateKey,
-          daysBefore: SEND_BEFORE_DAYS,
-          snoozedUntil: null,
-          dismissedAt: null,
-          metadata,
-          updatedAt: now,
-        })
-        .where(eq(reminders.id, found.id));
-      created += 1;
-      continue;
-    }
-
+  for (const item of plan.create) {
     await db.insert(reminders).values({
       agentId: options.agentId,
-      customerId: treatment.customerId,
+      customerId: item.customerId,
       type: "medicamento_vencendo",
-      priority: priorityFor(endDate, now),
-      title: `${AUTO_REFILL_TITLE_PREFIX} ${treatment.medication}`.slice(0, 255),
-      description: message,
-      eventDate: dateKey,
+      priority: item.priority,
+      title: item.title,
+      description: item.message,
+      eventDate: item.eventDate,
       daysBefore: SEND_BEFORE_DAYS,
-      metadata,
+      metadata: item.metadata,
       status: "pendente",
     });
-    created += 1;
   }
 
-  return { checked: treatments.length, created, expired };
+  return {
+    checked: treatments.length,
+    created: plan.reuse.length + plan.create.length,
+    expired: plan.expireReminderIds.length,
+  };
 }
 
 /**
@@ -372,9 +550,7 @@ export async function sendDueRefillReminders(options: {
 
   const maxSends = Math.max(1, Math.min(50, options.maxSends ?? 10));
   const now = new Date();
-  const today = startOfUTCDay(now);
-  // reminders.event_date e uma coluna DATE (string YYYY-MM-DD no drizzle).
-  const sendBefore = toDateKey(addDays(today, SEND_BEFORE_DAYS + 1));
+  const { sendBefore } = getRefillWindows(now);
 
   // Recupera claims antigos (processo caiu entre o claim e o envio).
   // O claim usa status "adiado" + snoozedUntil no futuro; se expirou, volta
@@ -426,11 +602,17 @@ export async function sendDueRefillReminders(options: {
 
   for (const row of due.slice(0, maxSends)) {
     const treatmentId = Number(parseMetadata(row.metadata).treatmentId);
-    let medication: string | null = null;
-    let endDate: unknown = row.eventDate;
+    const hasTreatmentReference =
+      Number.isFinite(treatmentId) && treatmentId > 0;
 
-    if (Number.isFinite(treatmentId) && treatmentId > 0) {
-      const [treatment] = await db
+    let treatment: {
+      isActive: number;
+      medication: string | null;
+      dataFimPrevisto: unknown;
+    } | null = null;
+
+    if (hasTreatmentReference) {
+      const [found] = await db
         .select({
           id: customerTreatments.id,
           medication: customerTreatments.nomeMedicamento,
@@ -440,26 +622,18 @@ export async function sendDueRefillReminders(options: {
         .from(customerTreatments)
         .where(eq(customerTreatments.id, treatmentId))
         .limit(1);
-
-      if (!treatment || treatment.isActive !== 1) {
-        const claim = await db
-          .update(reminders)
-          .set({ status: "expirado", updatedAt: now })
-          .where(and(eq(reminders.id, row.id), eq(reminders.status, "pendente")));
-        if (affectedRows(claim) > 0) skipped += 1;
-        continue;
-      }
-
-      medication = treatment.medication;
-      endDate = treatment.dataFimPrevisto;
+      treatment = found ?? null;
     }
 
-    const phone = normalizePhone(row.customerPhone);
-    if (
-      !phone ||
-      row.customerStatus === "blocked" ||
-      row.customerStatus === "inactive"
-    ) {
+    const decision = decideRefillSend({
+      customerPhone: row.customerPhone,
+      customerStatus: row.customerStatus,
+      hasTreatmentReference,
+      treatment,
+      fallbackEndDate: row.eventDate,
+    });
+
+    if (decision.action === "expire") {
       const claim = await db
         .update(reminders)
         .set({ status: "expirado", updatedAt: now })
@@ -467,6 +641,8 @@ export async function sendDueRefillReminders(options: {
       if (affectedRows(claim) > 0) skipped += 1;
       continue;
     }
+
+    const phone = normalizePhone(row.customerPhone);
 
     // Claim atomico: so um processo envia esta linha. Usamos "adiado" por
     // poucos minutos para que uma queda entre claim e envio seja recuperada
@@ -488,8 +664,8 @@ export async function sendDueRefillReminders(options: {
 
     const message = buildRefillMessage({
       customerName: row.customerName,
-      medication: medication || "seu medicamento",
-      endDate,
+      medication: decision.medication || "seu medicamento",
+      endDate: decision.endDate,
     });
 
     try {
