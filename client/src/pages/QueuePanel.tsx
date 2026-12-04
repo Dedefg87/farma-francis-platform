@@ -10,10 +10,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Pause, Coffee, Utensils, Clock, Play } from 'lucide-react';
+import { Pause, Coffee, Utensils, Clock, Play, Pill, Gift } from 'lucide-react';
 import PauseModal from '@/components/PauseModal';
 import AgentTopBar from '@/components/AgentTopBar';
 import RefillRemindersPanel from '@/components/RefillRemindersPanel';
+import ReactivationRemindersPanel from '@/components/ReactivationRemindersPanel';
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@/components/ui/tabs';
 
 // Mensagens motivacionais que mudam a cada dia
 const motivationalQuotes = [
@@ -208,10 +215,25 @@ export default function QueuePanel() {
           onPauseStarted={() => refetchPause()}
         />
 
-        {/* Lembretes de reposição (painel principal) */}
-        <div className="mb-8">
-          <RefillRemindersPanel />
-        </div>
+        {/* Lembretes do atendente (painel principal) */}
+        <Tabs defaultValue="refill" className="mb-8">
+          <TabsList className="mb-3 h-10">
+            <TabsTrigger value="refill" className="gap-1.5 px-4">
+              <Pill className="h-4 w-4" />
+              Reposição
+            </TabsTrigger>
+            <TabsTrigger value="reactivation" className="gap-1.5 px-4">
+              <Gift className="h-4 w-4" />
+              Reativação (60–90 dias)
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="refill">
+            <RefillRemindersPanel />
+          </TabsContent>
+          <TabsContent value="reactivation">
+            <ReactivationRemindersPanel />
+          </TabsContent>
+        </Tabs>
 
         {/* Filas de atendimento (secundário) */}
         <details className="group rounded-xl border bg-white shadow-sm">

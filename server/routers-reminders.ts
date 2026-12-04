@@ -1,10 +1,22 @@
 import { z } from "zod";
-import { eq, and, gte, lte, desc, sql, or, inArray, like } from "drizzle-orm";
+import {
+  eq,
+  and,
+  gte,
+  lte,
+  desc,
+  sql,
+  or,
+  inArray,
+  like,
+  isNotNull,
+} from "drizzle-orm";
 import {
   reminders,
   customers,
   users,
   customerTreatments,
+  conversations,
 } from "../drizzle/schema";
 import { protectedProcedure, adminProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
@@ -23,6 +35,19 @@ import { normalizePhone } from "./utils/phone";
  * do envio automatico de reposicao.
  */
 const CONTACT_ACK_TITLE_PREFIX = "[CONTATO] Reposicao:";
+
+/**
+ * Prefixo dos lembretes de reativacao de clientes inativos.
+ * Usa `follow_up` e fica separado dos lembretes de reposicao.
+ */
+const REACTIVATION_ACK_TITLE_PREFIX = "[REATIVACAO] Oferta:";
+
+/** Converte um valor de data (Date/string) em Date, ou null. */
+function toDateSafe(value: unknown): Date | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value as string);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 export const remindersRouter = router({
   /**
@@ -582,6 +607,267 @@ export const remindersRouter = router({
             String(meta.dataFimPrevisto) === dateKey
           );
         })
+        .map(row => row.id);
+
+      if (ids.length > 0) {
+        await db.delete(reminders).where(inArray(reminders.id, ids));
+      }
+
+      return { success: true, removed: ids.length };
+    }),
+
+  /**
+   * Clientes para reativacao: sem nenhuma mensagem (inbound) entre
+   * `minDays` e `maxDays` dias. A janela evita puxar toda a base de uma vez
+   * e sobrecarregar a consulta.
+   *
+   * Considera apenas mensagens dos ultimos `maxDays` dias, o que mantem a
+   * leitura leve mesmo com historico grande.
+   */
+  listReactivationAlerts: protectedProcedure
+    .input(
+      z
+        .object({
+          minDays: z.number().min(1).max(365).default(60),
+          maxDays: z.number().min(1).max(730).default(90),
+          limit: z.number().min(1).max(200).default(50),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const minDays = input?.minDays ?? 60;
+      const maxDays = input?.maxDays ?? 90;
+      const limit = input?.limit ?? 50;
+
+      const now = new Date();
+      // <= newestCutoff  -> pelo menos `minDays` sem contato
+      const newestCutoff = subDays(now, minDays);
+      // >= oldestCutoff  -> no maximo `maxDays` sem contato
+      const oldestCutoff = subDays(now, maxDays);
+
+      // Ultimo contato (inbound) por cliente. Usamos `conversations.lastMessageAt`
+      // porque e atualizado quando o cliente envia mensagem e fica numa tabela
+      // muito menor que o historico de mensagens. O MAX + HAVING garante que a
+      // janela seja aplicada sobre o contato mais recente de cada cliente.
+      const lastContactRows = await db
+        .select({
+          customerId: conversations.customerId,
+          lastInboundAt: sql<Date>`MAX(${conversations.lastMessageAt})`,
+        })
+        .from(conversations)
+        .where(isNotNull(conversations.customerId))
+        .groupBy(conversations.customerId)
+        .having(
+          and(
+            lte(sql`MAX(${conversations.lastMessageAt})`, newestCutoff),
+            gte(sql`MAX(${conversations.lastMessageAt})`, oldestCutoff)
+          )
+        )
+        .orderBy(sql`MAX(${conversations.lastMessageAt}) ASC`)
+        .limit(500);
+
+      const candidateIds = lastContactRows
+        .map(row => row.customerId)
+        .filter((id): id is number => typeof id === "number");
+
+      if (candidateIds.length === 0) return [];
+
+      const customerRows = await db
+        .select()
+        .from(customers)
+        .where(
+          and(
+            inArray(customers.id, candidateIds),
+            eq(customers.status, "active")
+          )
+        );
+      const customerById = new Map(customerRows.map(c => [c.id, c]));
+
+      // Conclusoes do proprio atendente.
+      const acks = await db
+        .select({ metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.type, "follow_up"),
+            like(reminders.title, `${REACTIVATION_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const ackKeys = new Set<string>();
+      for (const ack of acks) {
+        const meta = parseMetadata(ack.metadata);
+        const customerId = Number(meta.customerId);
+        const lastInboundKey = String(meta.lastInboundAt || "");
+        if (Number.isFinite(customerId) && lastInboundKey) {
+          ackKeys.add(`${customerId}:${lastInboundKey}`);
+        }
+      }
+
+      // Ultimo tratamento por cliente (para personalizar a oferta).
+      const treatmentRows = await db
+        .select({
+          customerId: customerTreatments.customerId,
+          medication: customerTreatments.nomeMedicamento,
+          dataFimPrevisto: customerTreatments.dataFimPrevisto,
+        })
+        .from(customerTreatments)
+        .where(inArray(customerTreatments.customerId, candidateIds))
+        .orderBy(desc(customerTreatments.dataFimPrevisto));
+
+      const lastTreatmentByCustomer = new Map<
+        number,
+        { medication: string; dataFimPrevisto: string | null }
+      >();
+      for (const treatment of treatmentRows) {
+        if (lastTreatmentByCustomer.has(treatment.customerId)) continue;
+        const endDate = toDateSafe(treatment.dataFimPrevisto);
+        lastTreatmentByCustomer.set(treatment.customerId, {
+          medication: treatment.medication,
+          dataFimPrevisto: endDate ? toDateKey(endDate) : null,
+        });
+      }
+
+      const alerts: Array<{
+        customerId: number;
+        customerName: string;
+        customerPhone: string;
+        lastInboundAt: string;
+        daysInactive: number;
+        lastMedication: string | null;
+        lastTreatmentEnd: string | null;
+      }> = [];
+
+      for (const row of lastContactRows) {
+        if (typeof row.customerId !== "number") continue;
+        const customer = customerById.get(row.customerId);
+        if (!customer) continue;
+        if (!normalizePhone(customer.phone)) continue;
+
+        const lastInboundAt = toDateSafe(row.lastInboundAt);
+        if (!lastInboundAt) continue;
+
+        const dateKey = toDateKey(lastInboundAt);
+        if (ackKeys.has(`${customer.id}:${dateKey}`)) continue;
+
+        const lastTreatment = lastTreatmentByCustomer.get(customer.id);
+
+        alerts.push({
+          customerId: customer.id,
+          customerName: customer.name,
+          customerPhone: customer.phone || "",
+          lastInboundAt: dateKey,
+          daysInactive: Math.floor(
+            (now.getTime() - lastInboundAt.getTime()) / 86_400_000
+          ),
+          lastMedication: lastTreatment?.medication ?? null,
+          lastTreatmentEnd: lastTreatment?.dataFimPrevisto ?? null,
+        });
+      }
+
+      alerts.sort((a, b) => b.daysInactive - a.daysInactive);
+      return alerts.slice(0, limit);
+    }),
+
+  /** Marca a reativacao de um cliente como concluida para o atendente atual. */
+  acknowledgeReactivationAlert: protectedProcedure
+    .input(
+      z.object({
+        customerId: z.number(),
+        lastInboundAt: z.string(),
+        offer: z.string().max(500).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const lastInbound = new Date(input.lastInboundAt);
+      if (Number.isNaN(lastInbound.getTime())) {
+        throw new Error("Data do ultimo contato invalida");
+      }
+      const dateKey = toDateKey(lastInbound);
+
+      const existing = await db
+        .select({ id: reminders.id, metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.customerId, input.customerId),
+            eq(reminders.type, "follow_up"),
+            like(reminders.title, `${REACTIVATION_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const already = existing.some(
+        row => String(parseMetadata(row.metadata).lastInboundAt) === dateKey
+      );
+      if (already) return { success: true, already: true };
+
+      const offer = (input.offer || "").trim();
+
+      await db.insert(reminders).values({
+        agentId: ctx.user.id,
+        customerId: input.customerId,
+        type: "follow_up",
+        priority: "media",
+        title: `${REACTIVATION_ACK_TITLE_PREFIX} ${offer}`.trim().slice(0, 255),
+        description:
+          offer || "Atendente entrou em contato com oferta de reativacao.",
+        eventDate: lastInbound,
+        daysBefore: 0,
+        metadata: {
+          source: "agent_reactivation_ack",
+          customerId: input.customerId,
+          lastInboundAt: dateKey,
+          offer: offer || null,
+        },
+        status: "dispensado",
+        dismissedAt: new Date(),
+      });
+
+      return { success: true, already: false };
+    }),
+
+  /** Desfaz a conclusao de uma reativacao (botao "Desfazer"). */
+  undoReactivationAck: protectedProcedure
+    .input(
+      z.object({
+        customerId: z.number(),
+        lastInboundAt: z.string(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      if (!db) throw new Error("Database not available");
+
+      const lastInbound = new Date(input.lastInboundAt);
+      if (Number.isNaN(lastInbound.getTime())) {
+        throw new Error("Data do ultimo contato invalida");
+      }
+      const dateKey = toDateKey(lastInbound);
+
+      const rows = await db
+        .select({ id: reminders.id, metadata: reminders.metadata })
+        .from(reminders)
+        .where(
+          and(
+            eq(reminders.agentId, ctx.user.id),
+            eq(reminders.customerId, input.customerId),
+            eq(reminders.type, "follow_up"),
+            like(reminders.title, `${REACTIVATION_ACK_TITLE_PREFIX}%`)
+          )
+        );
+
+      const ids = rows
+        .filter(
+          row => String(parseMetadata(row.metadata).lastInboundAt) === dateKey
+        )
         .map(row => row.id);
 
       if (ids.length > 0) {
