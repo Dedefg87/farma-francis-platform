@@ -107,4 +107,5 @@ export const EVENTS = {
   CONVERSATION_NEW: "conversation:new",
   CONVERSATION_READ: "conversation:read",
   AGENT_STATUS: "agent:status",
+  INTERNAL_MESSAGE: "internal:message",
 } as const;

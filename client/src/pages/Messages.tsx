@@ -242,6 +242,9 @@ export default function Messages() {
     onSuccess: () => {
       toast.success("Mensagem interna enviada!");
       setInternalMessageInput("");
+      utils.internalMessages.list.invalidate({
+        conversation_id: Number(selectedConversation || 0),
+      });
     },
     onError: error => {
       toast.error(`Erro ao enviar mensagem interna: ${error.message}`);

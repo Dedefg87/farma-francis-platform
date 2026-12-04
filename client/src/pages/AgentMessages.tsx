@@ -49,6 +49,8 @@ function getMimeType(
 }
 import {
   ChevronLeft,
+  ChevronDown,
+  ChevronUp,
   MessageSquare,
   Clock,
   User,
@@ -237,6 +239,7 @@ export default function AgentMessages() {
   const [showCRMPanel, setShowCRMPanel] = useState(false);
   const [showNewOptionsModal, setShowNewOptionsModal] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+  const [showInternalMessages, setShowInternalMessages] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const isAtBottomRef = useRef<boolean>(true);
@@ -306,6 +309,21 @@ export default function AgentMessages() {
               try { eventSource?.close(); } catch (e) {}
               clearTimeout(reconnectTimeout);
               window.location.href = "/login";
+              return;
+            }
+
+            // Sussurro do admin: atualiza a lista de conversas e a conversa aberta.
+            if (data.type === "internal:message") {
+              utils.internalMessages.list.invalidate();
+              utils.internalMessages.unreadByConversation.invalidate();
+              if (!notificationsMuted) {
+                playNotificationSound();
+                toast.info("Novo sussurro do admin", {
+                  description: data.data?.content
+                    ? String(data.data.content).slice(0, 120)
+                    : undefined,
+                });
+              }
               return;
             }
 
@@ -602,6 +620,47 @@ export default function AgentMessages() {
     const query = messageSearchQuery.toLowerCase();
     return messages.filter(msg => msg.content?.toLowerCase().includes(query));
   }, [messages, messageSearchQuery]);
+
+  // === Sussurros do admin (mensagens internas) ===
+  const { data: internalMessages } = trpc.internalMessages.list.useQuery(
+    { conversation_id: selectedConversationId! },
+    { enabled: !!selectedConversationId, refetchInterval: false }
+  );
+
+  const { data: unreadInternalByConversation } =
+    trpc.internalMessages.unreadByConversation.useQuery(undefined, {
+      enabled: !!user?.id,
+      refetchInterval: false,
+    });
+
+  const unreadInternalMap = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const item of unreadInternalByConversation || []) {
+      map.set(Number(item.conversationId), Number(item.count) || 0);
+    }
+    return map;
+  }, [unreadInternalByConversation]);
+
+  const markInternalReadMutation = trpc.internalMessages.markRead.useMutation({
+    onSuccess: () => {
+      utils.internalMessages.list.invalidate();
+      utils.internalMessages.unreadByConversation.invalidate();
+    },
+  });
+
+  const lastMarkedInternalRef = useRef<string>("");
+  useEffect(() => {
+    if (!selectedConversationId) return;
+    const unread = (internalMessages || []).filter(m => !m.readAt);
+    if (unread.length === 0) return;
+    const last = unread[unread.length - 1];
+    const key = `${selectedConversationId}:${unread.length}:${last?.id ?? ""}`;
+    if (lastMarkedInternalRef.current === key) return;
+    lastMarkedInternalRef.current = key;
+    markInternalReadMutation.mutate({
+      conversation_id: selectedConversationId,
+    });
+  }, [selectedConversationId, internalMessages]);
 
   // [FEAT] Linha divisória acima da primeira mensagem de hoje ("mensagem de hoje")
   const firstTodayMessageId = useMemo(() => {
@@ -1630,11 +1689,22 @@ export default function AgentMessages() {
                         <h3 className={`font-semibold truncate ${conv.unreadCount > 0 ? 'text-gray-900' : 'text-gray-700'}`}>
                           {conv.customerName}
                         </h3>
-                        {conv.unreadCount > 0 && (
-                          <span className="bg-red-500 text-white text-xs font-bold min-w-[20px] h-5 flex items-center justify-center px-1.5 rounded-full animate-pulse">
-                            {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {(unreadInternalMap.get(Number(conv.id)) || 0) > 0 && (
+                            <span
+                              className="inline-flex items-center gap-0.5 rounded-full bg-purple-100 px-1.5 py-0.5 text-[11px] font-bold text-purple-700"
+                              title="Sussurro do admin não lido"
+                            >
+                              <MessageSquare className="h-3 w-3" />
+                              {unreadInternalMap.get(Number(conv.id))}
+                            </span>
+                          )}
+                          {conv.unreadCount > 0 && (
+                            <span className="bg-red-500 text-white text-xs font-bold min-w-[20px] h-5 flex items-center justify-center px-1.5 rounded-full animate-pulse">
+                              {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <p className="text-sm text-gray-600 truncate">
                         {conv.lastMessagePreview}
@@ -1801,6 +1871,64 @@ export default function AgentMessages() {
                   </div>
                 ) : null}
               </div>
+
+              {/* Sussurros do Admin (mensagens internas) */}
+              {internalMessages && internalMessages.length > 0 && (
+                <div className="border-b border-purple-200 bg-purple-50">
+                  <button
+                    type="button"
+                    onClick={() => setShowInternalMessages(prev => !prev)}
+                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-purple-100/70"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <MessageSquare className="h-4 w-4 shrink-0 text-purple-600" />
+                      <span className="text-sm font-semibold text-purple-800">
+                        Sussurros do Admin
+                      </span>
+                      <span className="rounded-full bg-purple-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+                        {internalMessages.length}
+                      </span>
+                      {internalMessages.some(m => !m.readAt) && (
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[11px] font-medium text-purple-700">
+                          não lido
+                        </span>
+                      )}
+                    </div>
+                    {showInternalMessages ? (
+                      <ChevronUp className="h-4 w-4 shrink-0 text-purple-600" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 shrink-0 text-purple-600" />
+                    )}
+                  </button>
+                  {showInternalMessages && (
+                    <div className="max-h-48 space-y-2 overflow-y-auto px-4 pb-3">
+                      {internalMessages.map(msg => (
+                        <div
+                          key={msg.id}
+                          className="rounded-lg border border-purple-200 bg-white p-2.5"
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-purple-700">
+                              {msg.senderName || "Admin"}
+                            </span>
+                            <span className="text-[11px] text-gray-400">
+                              {new Date(msg.createdAt).toLocaleString("pt-BR", {
+                                day: "2-digit",
+                                month: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                          <p className="whitespace-pre-wrap break-words text-sm text-gray-800">
+                            {msg.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Mensagens */}
               <div 

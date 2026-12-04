@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { eq, desc, and, or, isNull } from "drizzle-orm";
+import { eq, desc, and, or, isNull, sql } from "drizzle-orm";
 import { protectedProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
 import { internalMessages } from "../drizzle/schema";
+import { sseManager, EVENTS } from "./_core/sse";
 
 /**
  * Router: Mensagens Internas (sussurros do Admin para Agentes)
@@ -71,6 +72,47 @@ export const internalMessagesRouter = router({
     }),
 
   /**
+   * Conta mensagens internas nao lidas do usuario logado, agrupadas por conversa.
+   * Usado para sinalizar na lista de conversas do atendente que existe um
+   * "sussurro" do admin esperando leitura.
+   */
+  unreadByConversation: protectedProcedure.query(async ({ ctx }) => {
+    const db = await getDb();
+    if (!db) throw new Error("Database not available");
+
+    const userId = ctx.user?.id;
+    if (!userId) return [];
+
+    try {
+      const rows = await db
+        .select({
+          conversationId: internalMessages.conversationId,
+          count: sql<number>`COUNT(*)`,
+        })
+        .from(internalMessages)
+        .where(
+          and(
+            eq(internalMessages.recipientId, Number(userId)),
+            isNull(internalMessages.readAt)
+          )
+        )
+        .groupBy(internalMessages.conversationId);
+
+      return rows.map(row => ({
+        conversationId: String(row.conversationId),
+        count: Number(row.count) || 0,
+      }));
+    } catch (err: unknown) {
+      const anyErr = err as any;
+      console.error(
+        "[internalMessages.unreadByConversation] Error:",
+        anyErr?.message
+      );
+      return [];
+    }
+  }),
+
+  /**
    * Envia uma mensagem interna (sussurro) do Admin para o agente da conversa.
    * Apenas Admin pode enviar. Agente não precisa dessa funcionalidade.
    */
@@ -102,15 +144,45 @@ export const internalMessagesRouter = router({
           content,
         });
 
-        const insertId = (insertResult as any)?.insertId;
+        const rawId = Array.isArray(insertResult)
+          ? insertResult[0]?.insertId
+          : (insertResult as any)?.insertId ??
+            (insertResult as any)?.lastInsertRowid;
+        const insertId = Number(rawId) || 0;
+        const senderName =
+          ctx.user?.displayName || ctx.user?.name || "Administrador";
+        const createdAt = new Date();
+
+        // Avisa o atendente em tempo real (SSE) para que o sussurro apareca
+        // imediatamente na tela dele, sem precisar recarregar a pagina.
+        try {
+          sseManager.emitToUser(String(recipient_id), {
+            type: EVENTS.INTERNAL_MESSAGE,
+            data: {
+              id: String(insertId),
+              conversationId: String(conversation_id),
+              senderId: String(userId),
+              senderName,
+              content,
+              createdAt: createdAt.toISOString(),
+            },
+            timestamp: Date.now(),
+          });
+        } catch (sseErr) {
+          console.warn(
+            "[internalMessages.send] SSE emit failed:",
+            (sseErr as any)?.message
+          );
+        }
 
         return {
-          id: String(insertId ?? 0),
+          id: String(insertId),
           conversationId: String(conversation_id),
           senderId: String(userId),
           recipientId: String(recipient_id),
+          senderName,
           content,
-          createdAt: new Date().toISOString(),
+          createdAt: createdAt.toISOString(),
         };
       } catch (err: unknown) {
         const anyErr = err as any;

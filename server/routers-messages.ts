@@ -134,13 +134,17 @@ export const messagesRouter = router({
 
         // Notificar via SSE o atendente destino
         if (internalMessageId) {
-          sseManager.emitToUser(String(input.targetAgentId), EVENTS.INTERNAL_MESSAGE, {
-            messageId: internalMessageId,
-            conversationId: originalMsg.conversationId,
-            senderId: ctx.user.id,
-            senderName,
-            content: forwardContent,
-            createdAt: new Date().toISOString(),
+          sseManager.emitToUser(String(input.targetAgentId), {
+            type: EVENTS.INTERNAL_MESSAGE,
+            data: {
+              messageId: internalMessageId,
+              conversationId: originalMsg.conversationId,
+              senderId: ctx.user.id,
+              senderName,
+              content: forwardContent,
+              createdAt: new Date().toISOString(),
+            },
+            timestamp: Date.now(),
           });
         }
 
