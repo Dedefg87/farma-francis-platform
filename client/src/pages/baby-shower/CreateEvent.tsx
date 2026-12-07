@@ -93,6 +93,7 @@ export default function CreateEvent() {
     createMutation.mutate({
       motherName: formData.motherName.trim(),
       motherPhone: formData.motherPhone.trim(),
+      whatsappNumber: formData.motherPhone.trim(),
       eventName: formData.eventName.trim(),
       babyName: formData.babyName.trim() || undefined,
       expectedDueDate: formData.expectedDueDate || undefined,
@@ -149,7 +150,7 @@ export default function CreateEvent() {
                   />
                 </div>
                 <div>
-                  <Label>WhatsApp *</Label>
+                  <Label>Telefone da Mamãe (WhatsApp) *</Label>
                   <Input
                     placeholder="(11) 98765-4321"
                     value={formData.motherPhone}
@@ -165,6 +166,19 @@ export default function CreateEvent() {
               </div>
             ) : (
               <div className="space-y-4">
+                <div>
+                  <Label>WhatsApp para receber avisos *</Label>
+                  <Input
+                    type="tel"
+                    placeholder="(11) 98765-4321"
+                    value={formData.motherPhone}
+                    onChange={e => handleChange("motherPhone", e.target.value)}
+                  />
+                  <p className="mt-1 text-xs text-gray-500">
+                    Preenchido com o telefone da mãe. Você pode ajustar qual
+                    número receberá avisos.
+                  </p>
+                </div>
                 <div>
                   <Label>Nome do Evento *</Label>
                   <Input

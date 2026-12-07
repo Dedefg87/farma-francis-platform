@@ -36,6 +36,15 @@ function formatMoney(value: unknown): string {
   return moneyFormatter.format(Number.isFinite(amount) ? amount : 0);
 }
 
+function whatsappDigits(value?: string | null): string {
+  let digits = (value || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (!digits.startsWith("55")) digits = "55" + digits;
+  return digits;
+}
+
+const pharmacyWhatsAppNumber = "5531995657081";
+
 export default function EventPage() {
   const { code } = useParams();
   const [showSuccess, setShowSuccess] = useState(false);
@@ -72,7 +81,9 @@ export default function EventPage() {
 
   const event = eventData?.event;
   const packages = (eventData?.packages || []) as BabyShowerPackage[];
-  const whatsappNumber = event?.whatsappNumber || "5531995657081";
+  const whatsappNumber = whatsappDigits(
+    event?.whatsappNumber || eventData?.motherPhone
+  );
 
   const handleWhatsAppRedirect = (pkg: BabyShowerPackage) => {
     setSelectedPackage(pkg);
@@ -92,6 +103,10 @@ export default function EventPage() {
       return;
     }
     if (!selectedPackage) return;
+    if (!whatsappNumber) {
+      toast.error("Este evento ainda não tem telefone da mãe para receber mensagens");
+      return;
+    }
 
     createPurchaseMutation.mutate(
       {
@@ -110,11 +125,11 @@ export default function EventPage() {
             const confirmUrl = `${window.location.origin}/api/confirm-payment/${data.confirmationToken}`;
             setConfirmationLink(confirmUrl);
           }
-          // Abrir WhatsApp da farmácia
+          // Abrir WhatsApp da mãe/família (não da farmácia)
           const eventName = event?.eventName || "Chá de Bebê";
           const babyName = event?.babyName;
           const targetName = babyName || eventName;
-          const messageText = `Olá! Gostaria de presentear com ${selectedPackage.packageName}${selectedPackage.description ? ` (Contém: ${selectedPackage.description})` : ""} da lista de chá de fraldas do ${targetName}.`;
+          const messageText = `Olá! Gostaria de presentear com ${selectedPackage.packageName}${selectedPackage.description ? ` (Contém: ${selectedPackage.description})` : ""} da lista de chá de fraldas do ${targetName}.${guestMessage.trim() ? `\n\nMensagem para os pais:\n${guestMessage.trim()}` : ""}`;
           const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(messageText)}`;
           window.open(whatsappUrl, "_blank");
           toast.success("Pedido enviado! Complete a compra no WhatsApp.");
@@ -406,7 +421,7 @@ export default function EventPage() {
               Cada presente torna a chegada do baby ainda mais especial.
             </p>
             <a
-              href={`https://wa.me/${whatsappNumber}?text=Olá! Gostaria de saber mais sobre a lista de chá de bebé da Farma Francis.`}
+              href={`https://wa.me/${pharmacyWhatsAppNumber}?text=${encodeURIComponent("Olá! Gostaria de saber mais sobre a lista de chá de bebê da Farma Francis.")}`}
               target="_blank"
               className="inline-flex items-center gap-2 bg-white text-[#7B68EE] px-6 md:px-8 py-3 md:py-4 rounded-full font-semibold text-sm md:text-base shadow-lg hover:shadow-xl transition-all no-underline"
             >

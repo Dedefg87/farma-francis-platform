@@ -41,6 +41,7 @@ const createEventSchema = z.object({
   motherCustomerId: z.number().optional(),
   motherName: z.string().min(2).max(255).optional(),
   motherPhone: z.string().min(8).max(30).optional(),
+  whatsappNumber: z.string().max(30).optional(),
   eventName: z.string().trim().min(3).max(255),
   babyName: z.string().max(255).optional(),
   expectedDueDate: z.string().optional(),
@@ -90,9 +91,10 @@ export const babyShowerRouter = router({
       }
 
       let motherCustomerId = input.motherCustomerId;
+      let motherPhoneFromInput = input.motherPhone?.trim() || "";
       if (!motherCustomerId) {
         const motherName = input.motherName?.trim();
-        const motherPhone = input.motherPhone?.trim();
+        const motherPhone = motherPhoneFromInput;
         if (!motherName || !motherPhone) {
           throw new Error("Nome e telefone da mãe são obrigatórios");
         }
@@ -109,6 +111,24 @@ export const babyShowerRouter = router({
       if (!motherCustomerId || !Number.isFinite(motherCustomerId)) {
         throw new Error("Não foi possível identificar a cliente responsável");
       }
+
+      let contactPhone =
+        input.whatsappNumber?.trim() || motherPhoneFromInput;
+      if (!contactPhone) {
+        const [motherCustomer] = await db
+          .select({ phone: customers.phone })
+          .from(customers)
+          .where(eq(customers.id, motherCustomerId))
+          .limit(1);
+        contactPhone = motherCustomer?.phone || "";
+      }
+
+      const { normalizePhone } = await import("./utils/phone.js");
+      const normalizedContactPhone = normalizePhone(contactPhone);
+      if (!normalizedContactPhone) {
+        throw new Error("Telefone da mãe inválido para receber mensagens");
+      }
+      const whatsappNumber = normalizedContactPhone;
 
       const eventCode = generateEventCode();
       const baseUrl =
@@ -127,6 +147,7 @@ export const babyShowerRouter = router({
         expectedDueDate,
         eventDate,
         targetAmount: input.targetAmount?.toString() || null,
+        whatsappNumber,
         publicLink,
         welcomeMessage: input.welcomeMessage || null,
       });
@@ -213,6 +234,7 @@ export const babyShowerRouter = router({
         .select({
           event: babyShowerEvents,
           motherName: customers.name,
+          motherPhone: customers.phone,
         })
         .from(babyShowerEvents)
         .leftJoin(
@@ -238,7 +260,12 @@ export const babyShowerRouter = router({
           asc(babyShowerGiftPackages.id)
         );
 
-      return { event: event.event, motherName: event.motherName, packages };
+      return {
+        event: event.event,
+        motherName: event.motherName,
+        motherPhone: event.motherPhone,
+        packages,
+      };
     }),
 
   getEventById: protectedProcedure
