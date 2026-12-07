@@ -58,10 +58,15 @@ export default function BabyShowerEvents() {
   const { data, isLoading, refetch } = trpc.babyShower.listEvents.useQuery({
     limit: 50,
   });
+  const { data: productCatalog = [], refetch: refetchProducts } =
+    trpc.babyShower.listProductCatalog.useQuery();
   const deleteMutation = trpc.babyShower.deleteEvent.useMutation({
     onSuccess: () => {
-      toast.success("Evento e dados relacionados removidos.");
+      toast.success(
+        "Evento removido; produtos permaneceram no catálogo permanente."
+      );
       refetch();
+      refetchProducts();
     },
     onError: error => toast.error(`Erro ao apagar evento: ${error.message}`),
   });
@@ -95,7 +100,7 @@ export default function BabyShowerEvents() {
   const deleteEvent = (id: number, name: string) => {
     if (
       confirm(
-        `Tem certeza que deseja apagar o evento "${name}"?\n\nEsta ação não pode ser desfeita e removerá pacotes, compras, retiradas e contagens.`
+        `Tem certeza que deseja apagar o evento "${name}"?\n\nCompras, retiradas e contagens deste evento serão removidas. Produtos permanentes permanecem no catálogo e são copiados para novos eventos.`
       )
     ) {
       deleteMutation.mutate({ id });
@@ -289,6 +294,102 @@ export default function BabyShowerEvents() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="overflow-hidden border-slate-200 shadow-sm">
+          <CardHeader className="border-b border-slate-100">
+            <div className="flex flex-col justify-between gap-2 md:flex-row md:items-center">
+              <div>
+                <CardTitle>Catálogo permanente de produtos</CardTitle>
+                <p className="mt-1 text-sm text-slate-500">
+                  Produtos não desaparecem quando um evento é apagado. Novos
+                  eventos recebem estes itens; ajuste estoque, status e
+                  disponibilidade por evento.
+                </p>
+              </div>
+              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                {productCatalog.length} produtos
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            {productCatalog.length === 0 ? (
+              <div className="py-10 text-center text-sm text-slate-500">
+                Nenhum produto permanente. Adicione produtos em um evento.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[850px] text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 bg-slate-50">
+                      <th className="px-4 py-3 text-left">Produto</th>
+                      <th className="px-4 py-3 text-left">Tipo</th>
+                      <th className="px-4 py-3 text-right">Preço</th>
+                      <th className="px-4 py-3 text-right">Conteúdo</th>
+                      <th className="px-4 py-3 text-left">Estoque</th>
+                      <th className="px-4 py-3 text-left">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {productCatalog.map(pkg => {
+                      const soldOut = pkg.stockLimit === 0;
+                      const inactive = pkg.isActive !== 1;
+                      const stock =
+                        pkg.stockLimit == null
+                          ? "Sem limite"
+                          : soldOut
+                            ? "Esgotado"
+                            : `${pkg.stockLimit} por evento`;
+                      return (
+                        <tr
+                          key={pkg.id}
+                          className="border-b border-slate-100 last:border-0"
+                        >
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-950">
+                              {pkg.packageName}
+                            </p>
+                            {pkg.sizeLabel ? (
+                              <p className="text-xs text-slate-500">
+                                {pkg.sizeLabel}
+                              </p>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {pkg.giftType}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {formatMoney(pkg.price)}
+                          </td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            {pkg.quantityRepresented || 1}
+                          </td>
+                          <td className="px-4 py-3">{stock}</td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`rounded-full px-2 py-1 text-xs font-semibold ${
+                                inactive
+                                  ? "bg-slate-100 text-slate-500"
+                                  : soldOut
+                                    ? "bg-red-50 text-red-700"
+                                    : "bg-emerald-50 text-emerald-700"
+                              }`}
+                            >
+                              {inactive
+                                ? "Inativo"
+                                : soldOut
+                                  ? "Sem estoque"
+                                  : "Ativo"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </CardContent>

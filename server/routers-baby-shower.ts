@@ -15,6 +15,153 @@ import { randomBytes } from "node:crypto";
 import { sendWhatsAppNotification } from "./services/whatsapp.js";
 import { ShoppingCartCleanupService } from "./services/shopping-cart-cleanup.js";
 
+const PRODUCT_CATALOG_EVENT_NAME = "__FARMA_PRODUCT_CATALOG__";
+const PRODUCT_CATALOG_EVENT_CODE = "PRODUCT_CATALOG";
+
+type BabyShowerDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+function extractInsertId(result: unknown): number {
+  const raw = Array.isArray(result)
+    ? result[0]?.insertId
+    : ((result as any)?.insertId ?? (result as any)?.lastInsertRowid);
+  return Number(raw) || 0;
+}
+
+async function getOrCreateProductCatalogEventId(
+  db: BabyShowerDb,
+  motherCustomerId: number
+): Promise<number> {
+  const [existing] = await db
+    .select({ id: babyShowerEvents.id })
+    .from(babyShowerEvents)
+    .where(eq(babyShowerEvents.eventName, PRODUCT_CATALOG_EVENT_NAME))
+    .limit(1);
+  if (existing?.id) return existing.id;
+
+  const result = await db.insert(babyShowerEvents).values({
+    motherCustomerId,
+    eventCode: PRODUCT_CATALOG_EVENT_CODE,
+    eventName: PRODUCT_CATALOG_EVENT_NAME,
+    status: "cancelled",
+    publicLink: null,
+    walletBalance: "0.00",
+    totalDiapersCount: 0,
+    availableDiapersCount: 0,
+    totalGuests: 0,
+  });
+  const id = extractInsertId(result);
+  if (!id) throw new Error("Não foi possível preparar catálogo permanente");
+  return id;
+}
+
+async function savePackageTemplate(
+  db: BabyShowerDb,
+  pkg: typeof babyShowerGiftPackages.$inferSelect,
+  motherCustomerId: number
+): Promise<void> {
+  const catalogEventId = await getOrCreateProductCatalogEventId(
+    db,
+    motherCustomerId
+  );
+  const [existing] = await db
+    .select({ id: babyShowerGiftPackages.id })
+    .from(babyShowerGiftPackages)
+    .where(
+      and(
+        eq(babyShowerGiftPackages.eventId, catalogEventId),
+        eq(babyShowerGiftPackages.packageName, pkg.packageName)
+      )
+    )
+    .limit(1);
+
+  const template = {
+    packageName: pkg.packageName,
+    description: pkg.description,
+    imageUrl: pkg.imageUrl,
+    giftType: pkg.giftType,
+    quantityRepresented: pkg.quantityRepresented || 1,
+    sizeLabel: pkg.sizeLabel,
+    price: pkg.price,
+    stockLimit: pkg.stockLimit,
+    isActive: pkg.isActive ?? 1,
+  };
+
+  if (existing?.id) {
+    await db
+      .update(babyShowerGiftPackages)
+      .set(template)
+      .where(eq(babyShowerGiftPackages.id, existing.id));
+  } else {
+    await db.insert(babyShowerGiftPackages).values({
+      ...template,
+      eventId: catalogEventId,
+      soldCount: 0,
+      displayOrder: pkg.displayOrder || 0,
+    });
+  }
+}
+
+async function copyCatalogPackagesToEvent(
+  db: BabyShowerDb,
+  eventId: number,
+  motherCustomerId: number
+): Promise<void> {
+  const catalogEventId = await getOrCreateProductCatalogEventId(
+    db,
+    motherCustomerId
+  );
+
+  let templates = await db
+    .select()
+    .from(babyShowerGiftPackages)
+    .where(eq(babyShowerGiftPackages.eventId, catalogEventId))
+    .orderBy(
+      asc(babyShowerGiftPackages.displayOrder),
+      asc(babyShowerGiftPackages.id)
+    );
+
+  if (templates.length === 0) {
+    // Compatibilidade: preserva pacotes de eventos antigos quando catálogo vazio.
+    const legacyTemplates = await db
+      .select()
+      .from(babyShowerGiftPackages)
+      .orderBy(
+        asc(babyShowerGiftPackages.displayOrder),
+        asc(babyShowerGiftPackages.id)
+      );
+    for (const pkg of legacyTemplates) {
+      if (pkg.eventId === catalogEventId) continue;
+      await savePackageTemplate(db, pkg, motherCustomerId);
+    }
+    templates = await db
+      .select()
+      .from(babyShowerGiftPackages)
+      .where(eq(babyShowerGiftPackages.eventId, catalogEventId))
+      .orderBy(
+        asc(babyShowerGiftPackages.displayOrder),
+        asc(babyShowerGiftPackages.id)
+      );
+  }
+
+  for (let index = 0; index < templates.length; index++) {
+    const pkg = templates[index];
+    await db.insert(babyShowerGiftPackages).values({
+      eventId,
+      packageName: pkg.packageName,
+      description: pkg.description,
+      imageUrl: pkg.imageUrl,
+      giftType: pkg.giftType,
+      quantityRepresented: pkg.quantityRepresented || 1,
+      sizeLabel: pkg.sizeLabel,
+      price: pkg.price,
+      stockLimit: pkg.stockLimit,
+      isActive: pkg.isActive ?? 1,
+      displayOrder: pkg.displayOrder ?? index,
+      soldCount: 0,
+    });
+  }
+}
+
 const generateEventCode = () => {
   const date = new Date();
   const year = date.getFullYear();
@@ -112,8 +259,7 @@ export const babyShowerRouter = router({
         throw new Error("Não foi possível identificar a cliente responsável");
       }
 
-      let contactPhone =
-        input.whatsappNumber?.trim() || motherPhoneFromInput;
+      let contactPhone = input.whatsappNumber?.trim() || motherPhoneFromInput;
       if (!contactPhone) {
         const [motherCustomer] = await db
           .select({ phone: customers.phone })
@@ -160,6 +306,8 @@ export const babyShowerRouter = router({
         throw new Error("Não foi possível obter o ID do evento criado");
       }
 
+      await copyCatalogPackagesToEvent(db, eventId, Number(motherCustomerId));
+
       return { success: true, eventId, eventCode, publicLink };
     }),
 
@@ -174,9 +322,7 @@ export const babyShowerRouter = router({
     )
     .query(async ({ input }) => {
       const db = await getDb();
-      if (!db) {
-        throw new Error("Database not available");
-      }
+      if (!db) throw new Error("Database not available");
 
       const baseQuery = db
         .select({
@@ -190,32 +336,18 @@ export const babyShowerRouter = router({
           eq(babyShowerEvents.motherCustomerId, customers.id)
         );
 
-      if (input.status && input.motherCustomerId) {
-        return await baseQuery
-          .where(
-            and(
-              eq(babyShowerEvents.status, input.status),
-              eq(babyShowerEvents.motherCustomerId, input.motherCustomerId)
-            )
-          )
-          .orderBy(desc(babyShowerEvents.createdAt))
-          .limit(input.limit)
-          .offset(input.offset);
-      } else if (input.status) {
-        return await baseQuery
-          .where(eq(babyShowerEvents.status, input.status))
-          .orderBy(desc(babyShowerEvents.createdAt))
-          .limit(input.limit)
-          .offset(input.offset);
-      } else if (input.motherCustomerId) {
-        return await baseQuery
-          .where(eq(babyShowerEvents.motherCustomerId, input.motherCustomerId))
-          .orderBy(desc(babyShowerEvents.createdAt))
-          .limit(input.limit)
-          .offset(input.offset);
-      }
+      const conditions = [
+        sql`${babyShowerEvents.eventName} <> ${PRODUCT_CATALOG_EVENT_NAME}`,
+      ];
+      if (input.status)
+        conditions.push(eq(babyShowerEvents.status, input.status));
+      if (input.motherCustomerId)
+        conditions.push(
+          eq(babyShowerEvents.motherCustomerId, input.motherCustomerId)
+        );
 
       return await baseQuery
+        .where(and(...conditions))
         .orderBy(desc(babyShowerEvents.createdAt))
         .limit(input.limit)
         .offset(input.offset);
@@ -241,7 +373,12 @@ export const babyShowerRouter = router({
           customers,
           eq(babyShowerEvents.motherCustomerId, customers.id)
         )
-        .where(eq(babyShowerEvents.eventCode, input.code))
+        .where(
+          and(
+            eq(babyShowerEvents.eventCode, input.code),
+            sql`${babyShowerEvents.eventName} <> ${PRODUCT_CATALOG_EVENT_NAME}`
+          )
+        )
         .limit(1);
 
       if (!event) throw new Error("Evento não encontrado");
@@ -365,6 +502,40 @@ export const babyShowerRouter = router({
       return { success: true };
     }),
 
+  listProductCatalog: protectedProcedure.query(async () => {
+    const db = await getDb();
+    if (!db) throw new Error("Database not available");
+
+    const [catalog] = await db
+      .select({ id: babyShowerEvents.id })
+      .from(babyShowerEvents)
+      .where(eq(babyShowerEvents.eventName, PRODUCT_CATALOG_EVENT_NAME))
+      .limit(1);
+    if (!catalog?.id) return [];
+
+    const packages = await db
+      .select()
+      .from(babyShowerGiftPackages)
+      .where(eq(babyShowerGiftPackages.eventId, catalog.id))
+      .orderBy(
+        asc(babyShowerGiftPackages.displayOrder),
+        asc(babyShowerGiftPackages.id)
+      );
+
+    return packages.map(pkg => ({
+      ...pkg,
+      permanent: true,
+      stockStatus:
+        pkg.stockLimit == null
+          ? "unlimited"
+          : pkg.stockLimit === 0
+            ? "sold_out"
+            : pkg.isActive === 1
+              ? "in_stock"
+              : "inactive",
+    }));
+  }),
+
   createPackage: protectedProcedure
     .input(createPackageSchema)
     .mutation(async ({ input }) => {
@@ -383,11 +554,24 @@ export const babyShowerRouter = router({
         stockLimit: input.stockLimit ?? null,
         imageUrl: input.imageUrl || null,
       });
-      const rawId = Array.isArray(insertResult)
-        ? insertResult[0]?.insertId
-        : ((insertResult as any)?.insertId ??
-          (insertResult as any)?.lastInsertRowid);
-      return { success: true, packageId: Number(rawId) || 0 };
+      const packageId = extractInsertId(insertResult);
+      if (!packageId) throw new Error("Não foi possível adicionar o produto");
+
+      const [createdPackage] = await db
+        .select()
+        .from(babyShowerGiftPackages)
+        .where(eq(babyShowerGiftPackages.id, packageId))
+        .limit(1);
+      const [event] = await db
+        .select({ motherCustomerId: babyShowerEvents.motherCustomerId })
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, input.eventId))
+        .limit(1);
+      if (createdPackage && event) {
+        await savePackageTemplate(db, createdPackage, event.motherCustomerId);
+      }
+
+      return { success: true, packageId };
     }),
 
   updatePackage: protectedProcedure
@@ -431,10 +615,45 @@ export const babyShowerRouter = router({
       if (input.stockLimit !== undefined) updates.stockLimit = input.stockLimit;
 
       if (Object.keys(updates).length === 0) return { success: true };
+      const [original] = await db
+        .select()
+        .from(babyShowerGiftPackages)
+        .where(eq(babyShowerGiftPackages.id, input.id))
+        .limit(1);
+      if (!original) throw new Error("Produto não encontrado");
+
       await db
         .update(babyShowerGiftPackages)
         .set(updates)
         .where(eq(babyShowerGiftPackages.id, input.id));
+
+      const [updated] = await db
+        .select()
+        .from(babyShowerGiftPackages)
+        .where(eq(babyShowerGiftPackages.id, input.id))
+        .limit(1);
+      const [event] = await db
+        .select({ motherCustomerId: babyShowerEvents.motherCustomerId })
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, original.eventId))
+        .limit(1);
+      if (updated && event) {
+        await savePackageTemplate(db, updated, event.motherCustomerId);
+        if (updated.packageName !== original.packageName) {
+          const catalogEventId = await getOrCreateProductCatalogEventId(
+            db,
+            event.motherCustomerId
+          );
+          await db
+            .delete(babyShowerGiftPackages)
+            .where(
+              and(
+                eq(babyShowerGiftPackages.eventId, catalogEventId),
+                eq(babyShowerGiftPackages.packageName, original.packageName)
+              )
+            );
+        }
+      }
       return { success: true };
     }),
 
@@ -649,7 +868,9 @@ export const babyShowerRouter = router({
           .where(eq(babyShowerGiftPackages.id, purchase.packageId));
 
         const quantityRepresented =
-          pkg?.giftType === "diapers" ? Number(pkg.quantityRepresented || 1) : 0;
+          pkg?.giftType === "diapers"
+            ? Number(pkg.quantityRepresented || 1)
+            : 0;
         await db
           .update(babyShowerEvents)
           .set({
@@ -866,11 +1087,19 @@ export const babyShowerRouter = router({
 
       if (!event) throw new Error("Evento não encontrado");
 
-      // Pegar IDs dos packages do evento
+      // Preserva todo produto do evento no catálogo permanente antes de apagar evento.
+      if (event.eventName === PRODUCT_CATALOG_EVENT_NAME) {
+        throw new Error("Catálogo permanente não pode ser apagado como evento");
+      }
+
       const packages = await db
-        .select({ id: babyShowerGiftPackages.id })
+        .select()
         .from(babyShowerGiftPackages)
         .where(eq(babyShowerGiftPackages.eventId, input.id));
+
+      for (const pkg of packages) {
+        await savePackageTemplate(db, pkg, event.motherCustomerId);
+      }
 
       const packageIds = packages.map(p => p.id);
 

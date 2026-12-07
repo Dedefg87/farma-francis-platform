@@ -63,6 +63,7 @@ type BabyShowerPackage = {
 
 type BabyShowerPurchase = {
   id: number;
+  packageId?: number;
   guestName: string;
   amountPaid: string | number;
   messageToParents?: string | null;
@@ -215,7 +216,11 @@ export default function ManageEvent() {
   });
 
   const handleDeletePackage = (pkg: BabyShowerPackage) => {
-    if (confirm(`Tem certeza que deseja excluir "${pkg.packageName}"?`)) {
+    if (
+      confirm(
+        `Remover "${pkg.packageName}" deste evento? O produto permanente permanece no catálogo para novos eventos.`
+      )
+    ) {
       deletePackageMutation.mutate({ id: pkg.id });
     }
   };
@@ -234,6 +239,25 @@ export default function ManageEvent() {
   const publicUrl =
     event?.publicLink ||
     `${window.location.origin}/cha-de-bebe/${event?.eventCode}`;
+
+  const reservedByPackage = new Map<number, number>();
+  for (const purchase of (data?.purchases || []) as Array<{
+    packageId?: number;
+    paymentStatus?: string;
+  }>) {
+    if (
+      purchase.paymentStatus === "pending" ||
+      purchase.paymentStatus === "paid"
+    ) {
+      const packageId = Number(purchase.packageId || 0);
+      if (packageId) {
+        reservedByPackage.set(
+          packageId,
+          (reservedByPackage.get(packageId) || 0) + 1
+        );
+      }
+    }
+  }
 
   // Atualizar estado quando dados carregarem
   useEffect(() => {
@@ -702,11 +726,19 @@ export default function ManageEvent() {
                               <p className="text-sm text-gray-500">
                                 {formatMoney(pkg.price)}
                               </p>
-                              {pkg.imageUrl && (
-                                <p className="text-xs text-gray-400 truncate">
-                                  {pkg.imageUrl.substring(0, 40)}...
-                                </p>
-                              )}
+                              <p className="mt-1 text-xs text-gray-500">
+                                Limite: {pkg.stockLimit ?? "Sem limite"} •
+                                Vendidos: {pkg.soldCount || 0} • Em estoque:{" "}
+                                {pkg.stockLimit == null
+                                  ? "Sem limite"
+                                  : Math.max(
+                                      0,
+                                      Number(pkg.stockLimit) -
+                                        Number(
+                                          reservedByPackage.get(pkg.id) || 0
+                                        )
+                                    )}
+                              </p>
                             </div>
                             {/* Status e ações */}
                             <div className="flex items-center gap-2">
