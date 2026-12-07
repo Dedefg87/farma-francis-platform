@@ -34,6 +34,26 @@ function formatSecondsToHMS(totalSeconds: number): string {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
+type PeriodComparisonMode = "previousMonth" | "previousYear";
+
+function shiftCalendarPeriod(date: Date, mode: PeriodComparisonMode): Date {
+  const shifted = new Date(date.getTime());
+  const originalDay = shifted.getUTCDate();
+
+  shifted.setUTCDate(1);
+  if (mode === "previousYear") {
+    shifted.setUTCFullYear(shifted.getUTCFullYear() - 1);
+  } else {
+    shifted.setUTCMonth(shifted.getUTCMonth() - 1);
+  }
+
+  const lastDayOfTargetMonth = new Date(
+    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  shifted.setUTCDate(Math.min(originalDay, lastDayOfTargetMonth));
+  return shifted;
+}
+
 export const dashboardStatsRouter = router({
   // getStats: Retorna estatísticas gerais
   getStats: publicProcedure
@@ -474,6 +494,9 @@ export const dashboardStatsRouter = router({
           period: z.string().optional().default("mes"),
           startDate: z.string().optional(),
           endDate: z.string().optional(),
+          comparisonMode: z
+            .enum(["previousMonth", "previousYear"])
+            .optional(),
         })
         .optional()
     )
@@ -489,10 +512,18 @@ export const dashboardStatsRouter = router({
         input?.endDate
       );
 
-      // Calcular período anterior de mesma duração
-      const durationMs = currentEnd.getTime() - currentStart.getTime();
-      const previousStart = new Date(currentStart.getTime() - durationMs);
-      const previousEnd = new Date(currentStart.getTime() - 1); // 1ms antes do atual
+      // Compara o mesmo período no mês anterior, ou no ano anterior para análise anual.
+      const requestedComparisonMode =
+        input?.comparisonMode ??
+        (rawPeriod === "ano" || rawPeriod === "year"
+          ? "previousYear"
+          : "previousMonth");
+      const comparisonMode: PeriodComparisonMode =
+        requestedComparisonMode === "previousYear"
+          ? "previousYear"
+          : "previousMonth";
+      const previousStart = shiftCalendarPeriod(currentStart, comparisonMode);
+      const previousEnd = shiftCalendarPeriod(currentEnd, comparisonMode);
 
       console.log(`[getVariations] Current: ${currentStart.toISOString()} a ${currentEnd.toISOString()}`);
       console.log(`[getVariations] Previous: ${previousStart.toISOString()} a ${previousEnd.toISOString()}`);

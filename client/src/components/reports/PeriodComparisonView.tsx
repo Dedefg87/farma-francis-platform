@@ -42,9 +42,11 @@ function variationTone(value: number): {
 export function PeriodComparisonView({
   data,
   periodLabel,
+  previousPeriodLabel = "Mesmo período no mês anterior",
 }: {
   data: PeriodComparison | null | undefined;
   periodLabel: string;
+  previousPeriodLabel?: string;
 }) {
   return (
     <Card className="border-slate-200 shadow-sm">
@@ -56,8 +58,8 @@ export function PeriodComparisonView({
           <div>
             <CardTitle>Comparativo entre períodos</CardTitle>
             <CardDescription>
-              {periodLabel} vs período anterior equivalente. Variação percentual
-              em relação ao período anterior.
+              {periodLabel} vs {previousPeriodLabel}. Variação percentual em
+              relação ao período anterior.
             </CardDescription>
           </div>
         </div>

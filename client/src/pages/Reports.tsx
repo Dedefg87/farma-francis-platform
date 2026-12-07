@@ -202,7 +202,10 @@ export default function Reports() {
     period: statsPeriod,
   });
   const periodComparisonQuery = trpc.dashboardStats.getVariations.useQuery(
-    { period: statsPeriod },
+    {
+      period: statsPeriod,
+      comparisonMode: period === "year" ? "previousYear" : "previousMonth",
+    },
     { enabled: period !== "all", refetchInterval: false }
   );
   const employeesQuery = trpc.employees.list.useQuery({ pageSize: 100 });
@@ -444,6 +447,11 @@ export default function Reports() {
               <PeriodComparisonView
                 data={periodComparisonQuery.data}
                 periodLabel={periodLabels[period]}
+                previousPeriodLabel={
+                  period === "year"
+                    ? "Mesmo período no ano anterior"
+                    : "Mesmo período no mês anterior"
+                }
               />
             ) : null}
           </>
