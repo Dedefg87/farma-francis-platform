@@ -206,7 +206,7 @@ export default function Reports() {
       period: statsPeriod,
       comparisonMode: period === "year" ? "previousYear" : "previousMonth",
     },
-    { enabled: period !== "all", refetchInterval: false }
+    { refetchInterval: false }
   );
   const employeesQuery = trpc.employees.list.useQuery({ pageSize: 100 });
 
@@ -325,8 +325,7 @@ export default function Reports() {
       hourlyRows,
       totalContacts,
       employeeRows,
-      periodComparison:
-        period === "all" ? null : (periodComparisonQuery.data ?? null),
+      periodComparison: periodComparisonQuery.data ?? null,
     });
   }
 
@@ -443,17 +442,17 @@ export default function Reports() {
               channelRows={channelRows}
               statusRows={statusRows}
             />
-            {period !== "all" ? (
-              <PeriodComparisonView
-                data={periodComparisonQuery.data}
-                periodLabel={periodLabels[period]}
-                previousPeriodLabel={
-                  period === "year"
-                    ? "Mesmo período no ano anterior"
-                    : "Mesmo período no mês anterior"
-                }
-              />
-            ) : null}
+            <PeriodComparisonView
+              data={periodComparisonQuery.data}
+              periodLabel={
+                period === "all" ? "Este mês" : periodLabels[period]
+              }
+              previousPeriodLabel={
+                period === "year"
+                  ? "Mesmo período no ano anterior"
+                  : "Mesmo período no mês anterior"
+              }
+            />
           </>
         )}
 

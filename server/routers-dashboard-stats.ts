@@ -505,9 +505,13 @@ export const dashboardStatsRouter = router({
       const db = await getDb();
       if (!db) throw new Error("Database not available");
 
-      // Determinar ranges para período atual e anterior
+      // Determinar ranges para período atual e anterior.
+      // "Todo período" nao tem recorte anterior proprio; nesse caso o comparativo
+      // usa Este mes vs Mes anterior, explicitamente identificado na interface.
+      const rangePeriod =
+        rawPeriod === "todos" || rawPeriod === "all" ? "mes" : rawPeriod;
       const { startDate: currentStart, endDate: currentEnd } = getDateRangeFromPeriod(
-        rawPeriod,
+        rangePeriod,
         input?.startDate,
         input?.endDate
       );
