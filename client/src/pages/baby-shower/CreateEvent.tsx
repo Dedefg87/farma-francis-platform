@@ -2,12 +2,26 @@ import { useState } from "react";
 import { useLocation } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { FarmaDashboardLayout } from "@/components/FarmaDashboardLayout";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Gift, ArrowLeft, Calendar, Baby, Target, ChevronRight, ChevronLeft } from "lucide-react";
+import {
+  Gift,
+  ArrowLeft,
+  Calendar,
+  Baby,
+  Target,
+  ChevronRight,
+  ChevronLeft,
+} from "lucide-react";
 import { toast } from "sonner";
 
 interface FormData {
@@ -18,6 +32,7 @@ interface FormData {
   eventDate: string;
   targetAmount: string;
   message: string;
+  babyName: string;
 }
 
 export default function CreateEvent() {
@@ -31,24 +46,25 @@ export default function CreateEvent() {
     eventDate: "",
     targetAmount: "",
     message: "",
+    babyName: "",
   });
 
   const createMutation = trpc.babyShower.createEvent.useMutation({
-    onSuccess: (data) => {
+    onSuccess: data => {
       toast.success("Evento criado com sucesso!");
       navigate(`/baby-shower/manage/${data.eventId}`);
     },
-    onError: (error) => {
+    onError: error => {
       toast.error(`Erro: ${error.message}`);
     },
   });
 
   const handleChange = (field: keyof FormData, value: string) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData(prev => ({ ...prev, [field]: value }));
   };
 
   const validateStep1 = () => {
-    if (!formData.motherName || !formData.motherPhone) {
+    if (!formData.motherName.trim() || !formData.motherPhone.trim()) {
       toast.error("Nome e telefone da mãe sao obrigatorios");
       return false;
     }
@@ -56,8 +72,12 @@ export default function CreateEvent() {
   };
 
   const validateStep2 = () => {
-    if (!formData.eventName) {
+    if (!formData.eventName.trim()) {
       toast.error("Nome do evento e obrigatorio");
+      return false;
+    }
+    if (formData.targetAmount && Number(formData.targetAmount) < 0) {
+      toast.error("Meta de arrecadação não pode ser negativa");
       return false;
     }
     return true;
@@ -71,11 +91,15 @@ export default function CreateEvent() {
     if (!validateStep2()) return;
 
     createMutation.mutate({
-      motherCustomerId: 1,
-      eventName: formData.eventName,
+      motherName: formData.motherName.trim(),
+      motherPhone: formData.motherPhone.trim(),
+      eventName: formData.eventName.trim(),
+      babyName: formData.babyName.trim() || undefined,
       expectedDueDate: formData.expectedDueDate || undefined,
       eventDate: formData.eventDate || undefined,
-      targetAmount: formData.targetAmount ? parseFloat(formData.targetAmount) : undefined,
+      targetAmount: formData.targetAmount
+        ? parseFloat(formData.targetAmount)
+        : undefined,
       welcomeMessage: formData.message || undefined,
     });
   };
@@ -85,12 +109,18 @@ export default function CreateEvent() {
       <div className="max-w-xl mx-auto">
         {/* Header com botão voltar */}
         <div className="flex items-center gap-4 mb-6">
-          <Button variant="ghost" size="icon" onClick={() => navigate("/baby-shower")}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => navigate("/baby-shower")}
+          >
             <ArrowLeft className="w-5 h-5" />
           </Button>
           <div className="flex items-center gap-2">
             <Baby className="w-6 h-6 text-pink-500" />
-            <span className="text-xl font-bold text-pink-600">Criar Chá de Bebê</span>
+            <span className="text-xl font-bold text-pink-600">
+              Criar Chá de Bebê
+            </span>
           </div>
         </div>
 
@@ -101,7 +131,9 @@ export default function CreateEvent() {
             </div>
             <CardTitle className="text-2xl">Novo Evento</CardTitle>
             <CardDescription>
-              {step === 1 ? "Primeiro, vamos conhecer a mamãe" : "Agora os detalhes do evento"}
+              {step === 1
+                ? "Primeiro, vamos conhecer a mamãe"
+                : "Agora os detalhes do evento"}
             </CardDescription>
           </CardHeader>
 
@@ -113,7 +145,7 @@ export default function CreateEvent() {
                   <Input
                     placeholder="Ex: Maria Silva"
                     value={formData.motherName}
-                    onChange={(e) => handleChange("motherName", e.target.value)}
+                    onChange={e => handleChange("motherName", e.target.value)}
                   />
                 </div>
                 <div>
@@ -121,10 +153,13 @@ export default function CreateEvent() {
                   <Input
                     placeholder="(11) 98765-4321"
                     value={formData.motherPhone}
-                    onChange={(e) => handleChange("motherPhone", e.target.value)}
+                    onChange={e => handleChange("motherPhone", e.target.value)}
                   />
                 </div>
-                <Button className="w-full bg-pink-500 hover:bg-pink-600" onClick={handleNext}>
+                <Button
+                  className="w-full bg-pink-500 hover:bg-pink-600"
+                  onClick={handleNext}
+                >
                   Próximo <ChevronRight className="w-4 h-4 ml-2" />
                 </Button>
               </div>
@@ -135,7 +170,15 @@ export default function CreateEvent() {
                   <Input
                     placeholder="Ex: Chá da Maria"
                     value={formData.eventName}
-                    onChange={(e) => handleChange("eventName", e.target.value)}
+                    onChange={e => handleChange("eventName", e.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label>Nome do Bebê</Label>
+                  <Input
+                    placeholder="Ex: Maria Clara"
+                    value={formData.babyName}
+                    onChange={e => handleChange("babyName", e.target.value)}
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -144,7 +187,9 @@ export default function CreateEvent() {
                     <Input
                       type="date"
                       value={formData.expectedDueDate}
-                      onChange={(e) => handleChange("expectedDueDate", e.target.value)}
+                      onChange={e =>
+                        handleChange("expectedDueDate", e.target.value)
+                      }
                     />
                   </div>
                   <div>
@@ -152,7 +197,7 @@ export default function CreateEvent() {
                     <Input
                       type="date"
                       value={formData.eventDate}
-                      onChange={(e) => handleChange("eventDate", e.target.value)}
+                      onChange={e => handleChange("eventDate", e.target.value)}
                     />
                   </div>
                 </div>
@@ -162,7 +207,7 @@ export default function CreateEvent() {
                     type="number"
                     placeholder="Ex: 500"
                     value={formData.targetAmount}
-                    onChange={(e) => handleChange("targetAmount", e.target.value)}
+                    onChange={e => handleChange("targetAmount", e.target.value)}
                   />
                 </div>
                 <div>
@@ -170,15 +215,19 @@ export default function CreateEvent() {
                   <Textarea
                     placeholder="Escreva uma mensagem especial..."
                     value={formData.message}
-                    onChange={(e) => handleChange("message", e.target.value)}
+                    onChange={e => handleChange("message", e.target.value)}
                   />
                 </div>
                 <div className="flex gap-3">
-                  <Button variant="outline" className="flex-1" onClick={() => setStep(1)}>
+                  <Button
+                    variant="outline"
+                    className="flex-1"
+                    onClick={() => setStep(1)}
+                  >
                     <ChevronLeft className="w-4 h-4 mr-2" /> Voltar
                   </Button>
-                  <Button 
-                    className="flex-1 bg-pink-500 hover:bg-pink-600" 
+                  <Button
+                    className="flex-1 bg-pink-500 hover:bg-pink-600"
                     onClick={handleCreate}
                     disabled={createMutation.isPending}
                   >

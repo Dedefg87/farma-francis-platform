@@ -1,6 +1,6 @@
 import { getDb } from "../db.js";
 import { babyShowerPurchases } from "../../drizzle/schema.js";
-import { eq, and, inArray, lt } from "drizzle-orm";
+import { eq, and, inArray, lt, sql } from "drizzle-orm";
 
 /**
  * Serviço para limpeza de histórico de compras do Chá de Bebê
@@ -9,6 +9,11 @@ import { eq, and, inArray, lt } from "drizzle-orm";
  * 1. Pedidos não finalizados (pending) com mais de 24 horas são automaticamente removidos
  * 2. Histórico de compras antigas (paid/failed/refunded) pode ser limpo manualmente
  */
+
+function affectedRows(result: unknown): number {
+  const raw = result as any;
+  return Number(raw?.[0]?.affectedRows ?? raw?.affectedRows ?? raw?.[0]?.affected_rows ?? 0) || 0;
+}
 
 export class ShoppingCartCleanupService {
   private static readonly BATCH_SIZE = 100;
@@ -51,7 +56,7 @@ export class ShoppingCartCleanupService {
         .delete(babyShowerPurchases)
         .where(inArray(babyShowerPurchases.id, ids));
 
-      totalDeleted += result.affectedRows ?? 0;
+      totalDeleted += affectedRows(result);
 
       // Se deletou menos que o batch size, acabou
       if (oldPendingPurchases.length < this.BATCH_SIZE) {
@@ -76,7 +81,7 @@ export class ShoppingCartCleanupService {
       .delete(babyShowerPurchases)
       .where(lt(babyShowerPurchases.createdAt, cutoffDate));
 
-    return { deleted: result.affectedRows ?? 0 };
+    return { deleted: affectedRows(result) };
   }
 
   /**
@@ -167,6 +172,3 @@ export class ShoppingCartCleanupService {
     };
   }
 }
-
-// Correção: adicionar imports faltantes
-import { eq, and, inArray } from "drizzle-orm";

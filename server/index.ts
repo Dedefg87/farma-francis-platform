@@ -51,18 +51,29 @@ async function startServer() {
         FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
       )`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_internal_messages_conversation ON internal_messages(conversation_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_internal_messages_recipient ON internal_messages(recipient_id, read_at)`);
+      await db.execute(
+        sql`CREATE INDEX IF NOT EXISTS idx_internal_messages_conversation ON internal_messages(conversation_id)`
+      );
+      await db.execute(
+        sql`CREATE INDEX IF NOT EXISTS idx_internal_messages_recipient ON internal_messages(recipient_id, read_at)`
+      );
       console.log("[DB] ✅ internal_messages table ensured");
     } catch (tableErr: unknown) {
-      console.warn("[DB] ⚠️ Could not create internal_messages:", tableErr.message);
+      console.warn(
+        "[DB] ⚠️ Could not create internal_messages:",
+        tableErr.message
+      );
     }
 
     // Safety net: ensure customers.source column exists
     try {
-      const [colRows] = await db.execute(sql`SELECT COLUMN_NAME FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'customers' AND column_name = 'source'`);
+      const [colRows] = await db.execute(
+        sql`SELECT COLUMN_NAME FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'customers' AND column_name = 'source'`
+      );
       if (!Array.isArray(colRows) || colRows.length === 0) {
-        await db.execute(sql`ALTER TABLE customers ADD COLUMN source VARCHAR(64) DEFAULT 'manual' AFTER status`);
+        await db.execute(
+          sql`ALTER TABLE customers ADD COLUMN source VARCHAR(64) DEFAULT 'manual' AFTER status`
+        );
         console.log("[DB] ✅ customers.source column added");
       }
     } catch (colErr: unknown) {
@@ -71,13 +82,20 @@ async function startServer() {
 
     // Safety net: ensure received_messages.from_profile_pic column exists (foto do cliente)
     try {
-      const [picCols] = await db.execute(sql`SELECT COLUMN_NAME FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'received_messages' AND column_name = 'from_profile_pic'`);
+      const [picCols] = await db.execute(
+        sql`SELECT COLUMN_NAME FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'received_messages' AND column_name = 'from_profile_pic'`
+      );
       if (!Array.isArray(picCols) || picCols.length === 0) {
-        await db.execute(sql`ALTER TABLE received_messages ADD COLUMN from_profile_pic LONGTEXT NULL AFTER from_name`);
+        await db.execute(
+          sql`ALTER TABLE received_messages ADD COLUMN from_profile_pic LONGTEXT NULL AFTER from_name`
+        );
         console.log("[DB] ✅ received_messages.from_profile_pic column added");
       }
     } catch (picErr: unknown) {
-      console.warn("[DB] ⚠️ Could not add received_messages.from_profile_pic:", (picErr as Error).message);
+      console.warn(
+        "[DB] ⚠️ Could not add received_messages.from_profile_pic:",
+        (picErr as Error).message
+      );
     }
   } catch (error) {
     console.error("[Startup Error]", error);
@@ -87,92 +105,115 @@ async function startServer() {
   const app = express();
   // Aumentar limite do body-parser para 50MB (padrão é 100kb)
   // Helmet — headers de segurança (config customizada pra não quebrar iframes/media)
-  app.use(helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
-        workerSrc: ["'self'", "blob:"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "https://*"],
-        connectSrc: ["'self'", "https://farmafrancis.up.railway.app"],
-        frameSrc: ["'self'", "https://*"],
-        mediaSrc: ["'self'", "https://*"],
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          workerSrc: ["'self'", "blob:"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", "data:", "https://*"],
+          connectSrc: ["'self'", "https://farmafrancis.up.railway.app"],
+          frameSrc: ["'self'", "https://*"],
+          mediaSrc: ["'self'", "https://*"],
+        },
       },
-    },
-    frameguard: { action: "sameorigin" },
-    hsts: process.env.NODE_ENV === "production",
-    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
-    crossOriginEmbedderPolicy: false,
-  }));
+      frameguard: { action: "sameorigin" },
+      hsts: process.env.NODE_ENV === "production",
+      referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+      crossOriginEmbedderPolicy: false,
+    })
+  );
   // Frontend e backend são same-origin (mesmo domínio), então CORS não deve bloquear
   const allowedOrigins = [
-    process.env.PUBLIC_BASE_URL,           // URL do frontend (Railway)
+    process.env.PUBLIC_BASE_URL, // URL do frontend (Railway)
     "https://farmafrancis.up.railway.app", // Railway URL
-    "http://localhost:5173",                // Dev local
-    "http://localhost:3000",                // Dev local alt
+    "http://localhost:5173", // Dev local
+    "http://localhost:3000", // Dev local alt
   ].filter(Boolean);
 
-  app.use(cors({
-    origin: (origin, callback) => {
-      // Sem origin = server-to-server (Evolution API webhooks) — permitir
-      if (!origin) return callback(null, true);
-      // Origem permitida
-      if (allowedOrigins.includes(origin)) return callback(null, true);
-      // Se a origin termina com .up.railway.app, permitir (deploy previews)
-      if (origin.endsWith(".up.railway.app")) return callback(null, true);
-      // Fallback: permitir (mesmo domínio não manda origin header)
-      callback(null, true);
-    },
-    credentials: true,  // Necessário pra cookies/auth do tRPC
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  }));
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        // Sem origin = server-to-server (Evolution API webhooks) — permitir
+        if (!origin) return callback(null, true);
+        // Origem permitida
+        if (allowedOrigins.includes(origin)) return callback(null, true);
+        // Se a origin termina com .up.railway.app, permitir (deploy previews)
+        if (origin.endsWith(".up.railway.app")) return callback(null, true);
+        // Fallback: permitir (mesmo domínio não manda origin header)
+        callback(null, true);
+      },
+      credentials: true, // Necessário pra cookies/auth do tRPC
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    })
+  );
 
   // 🟡 LOG DE REQUISIÇÃO ANTES DO BODY PARSER - para diagnosticar webhooks que não chegam
   app.use((req, res, next) => {
-    if (process.env.VERBOSE_HTTP_LOG === "true") console.log('🟡 [RAW]', req.method, req.url, '| headers:', JSON.stringify({
-      'content-type': req.headers['content-type'],
-      'content-length': req.headers['content-length'],
-      'user-agent': req.headers['user-agent']?.substring(0, 50),
-    }));
+    if (process.env.VERBOSE_HTTP_LOG === "true")
+      console.log(
+        "🟡 [RAW]",
+        req.method,
+        req.url,
+        "| headers:",
+        JSON.stringify({
+          "content-type": req.headers["content-type"],
+          "content-length": req.headers["content-length"],
+          "user-agent": req.headers["user-agent"]?.substring(0, 50),
+        })
+      );
     next();
   });
 
-  app.use(express.json({ limit: '50mb' }));
+  app.use(express.json({ limit: "50mb" }));
   app.use((req, res, next) => {
-    if (process.env.VERBOSE_HTTP_LOG === "true") console.log('[BODY]', req.method, req.url, '| Body:', JSON.stringify(req.body).substring(0, 200));
+    if (process.env.VERBOSE_HTTP_LOG === "true")
+      console.log(
+        "[BODY]",
+        req.method,
+        req.url,
+        "| Body:",
+        JSON.stringify(req.body).substring(0, 200)
+      );
     next();
   });
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(express.urlencoded({ limit: "50mb", extended: true }));
   app.use(cookieParser());
 
   // Serve static files from multiple possible locations
   const possiblePublicPaths = [
-    path.resolve(process.cwd(), 'dist/public'),
-    path.resolve(process.cwd(), 'client/dist'),
-    path.resolve(__dirname, '../dist/public'),
-    path.resolve(__dirname, 'public'),
-    '/app/dist/public',
-    '/app/client/dist',
+    path.resolve(process.cwd(), "dist/public"),
+    path.resolve(process.cwd(), "client/dist"),
+    path.resolve(__dirname, "../dist/public"),
+    path.resolve(__dirname, "public"),
+    "/app/dist/public",
+    "/app/client/dist",
   ];
-  
+
   let publicPath = null;
   for (const p of possiblePublicPaths) {
-    const exists = require('fs').existsSync(p);
-    console.log(`[Static] Checking: ${p} - ${exists ? '✅ EXISTS' : '❌ NOT FOUND'}`);
+    const exists = require("fs").existsSync(p);
+    console.log(
+      `[Static] Checking: ${p} - ${exists ? "✅ EXISTS" : "❌ NOT FOUND"}`
+    );
     if (exists) {
       publicPath = p;
       break;
     }
   }
-  
+
   if (publicPath) {
-    console.log('[Static] ✅ Serving from:', publicPath);
+    console.log("[Static] ✅ Serving from:", publicPath);
     app.use(express.static(publicPath));
   } else {
-    console.error('[Static] ❌ No static files found! Checked:', possiblePublicPaths);
-    console.log('[Static] CWD:', process.cwd());
-    console.log('[Static] __dirname:', __dirname);
+    console.error(
+      "[Static] ❌ No static files found! Checked:",
+      possiblePublicPaths
+    );
+    console.log("[Static] CWD:", process.cwd());
+    console.log("[Static] __dirname:", __dirname);
   }
 
   app.get("/api/health", (_, res) => {
@@ -189,20 +230,23 @@ async function startServer() {
   app.get("/api/debug/headers", (req, res) => {
     res.json({
       headers: req.headers,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     });
   });
 
   app.get("/api/debug/env", (req, res) => {
     res.json({
       hasJwtSecret: !!process.env.JWT_SECRET,
-      jwtSecretLength: process.env.JWT_SECRET ? process.env.JWT_SECRET.length : 0,
+      jwtSecretLength: process.env.JWT_SECRET
+        ? process.env.JWT_SECRET.length
+        : 0,
       nodeEnv: process.env.NODE_ENV,
     });
   });
 
   app.use("/api/trpc", (req, res, next) => {
-    if (process.env.VERBOSE_HTTP_LOG === "true") console.log("[tRPC]", req.method, req.url);
+    if (process.env.VERBOSE_HTTP_LOG === "true")
+      console.log("[tRPC]", req.method, req.url);
     next();
   });
 
@@ -227,6 +271,12 @@ async function startServer() {
   // REST endpoints para templates de fluxo (contatos, mensagens, tarefas, atendimentos)
   app.use("/api", restRouter);
 
+  // Confirmação pública de pagamentos do Chá de Bebê por token único
+  const {
+    babyShowerPublicRouter,
+  } = require("./_core/routes/baby-shower-public");
+  app.use("/api", babyShowerPublicRouter);
+
   // Rotas REST do sistema (storage, clean, etc.)
   const systemRestRouter = require("./_core/routes/system").default;
   app.use("/api/system", systemRestRouter);
@@ -238,7 +288,9 @@ async function startServer() {
       if (!db) return res.status(500).json({ error: "Database not available" });
       const { sql } = await import("drizzle-orm");
       const [result] = await db.execute(sql`SHOW TABLES`);
-      const tables = (result as any[]).map((row: unknown) => Object.values(row)[0]);
+      const tables = (result as any[]).map(
+        (row: unknown) => Object.values(row)[0]
+      );
       res.json({ tables: tables.sort(), count: tables.length });
     } catch (err: unknown) {
       res.status(500).json({ error: err.message });
@@ -265,7 +317,9 @@ async function startServer() {
       const db = await getDb();
       if (!db) return res.status(500).json({ error: "Database not available" });
       const { sql } = await import("drizzle-orm");
-      const [result] = await db.execute(sql`SELECT id, name, is_active, template_type, created_at, LENGTH(flow_data) as flow_size FROM visual_flows WHERE is_active = 1 ORDER BY id DESC LIMIT 20`);
+      const [result] = await db.execute(
+        sql`SELECT id, name, is_active, template_type, created_at, LENGTH(flow_data) as flow_size FROM visual_flows WHERE is_active = 1 ORDER BY id DESC LIMIT 20`
+      );
       res.json({ flows: result, count: result.length });
     } catch (err: unknown) {
       res.status(500).json({ error: err.message });
@@ -279,7 +333,9 @@ async function startServer() {
       const db = await getDb();
       if (!db) return res.status(500).json({ error: "Database not available" });
       const { sql } = await import("drizzle-orm");
-      const result = await db.execute(sql`UPDATE conversations SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status IN ('open', 'assigned')`);
+      const result = await db.execute(
+        sql`UPDATE conversations SET status = 'closed', closed_at = CURRENT_TIMESTAMP WHERE status IN ('open', 'assigned')`
+      );
       res.json({ success: true, closed: result.affectedRows || 0 });
     } catch (err: unknown) {
       res.status(500).json({ error: err.message });
@@ -292,7 +348,9 @@ async function startServer() {
       const db = await getDb();
       if (!db) return res.status(500).json({ error: "Database not available" });
       const { sql } = await import("drizzle-orm");
-      const result = await db.execute(sql`UPDATE conversations SET status = 'closed', closed_at = CURRENT_TIMESTAMP`);
+      const result = await db.execute(
+        sql`UPDATE conversations SET status = 'closed', closed_at = CURRENT_TIMESTAMP`
+      );
       res.json({ success: true, closed: result.affectedRows || 0 });
     } catch (err: unknown) {
       res.status(500).json({ error: err.message });
@@ -357,10 +415,16 @@ async function startServer() {
       const allUsers = await db.select().from(users);
 
       // Count orphaned conversations — use parameterized values
-      const [orphanRows] = await db.execute(sql`SELECT COUNT(*) as cnt FROM conversations WHERE status = ${"open"} AND assigned_to IS NULL`);
+      const [orphanRows] = await db.execute(
+        sql`SELECT COUNT(*) as cnt FROM conversations WHERE status = ${"open"} AND assigned_to IS NULL`
+      );
 
       res.json({
-        activeUsers: allUsers.map((u: unknown) => ({ id: u.id, name: u.displayName || u.name, role: u.role })),
+        activeUsers: allUsers.map((u: unknown) => ({
+          id: u.id,
+          name: u.displayName || u.name,
+          role: u.role,
+        })),
         orphanedCount: orphanRows,
         sseConnectedUsers: sseManager.getConnectedUsers(),
       });
@@ -380,28 +444,43 @@ async function startServer() {
       const allUsers = await db.select().from(users);
       const sseUsers = sseManager.getConnectedUsers();
       // Priority: use the SSE-connected user (they're online right now)
-      const connectedAdmin = sseUsers.length > 0
-        ? allUsers.find((u: unknown) => String(u.id) === sseUsers[0])
-        : null;
-      const admin = connectedAdmin || allUsers.find((u: unknown) => u.role === 'admin') || allUsers[0];
+      const connectedAdmin =
+        sseUsers.length > 0
+          ? allUsers.find((u: unknown) => String(u.id) === sseUsers[0])
+          : null;
+      const admin =
+        connectedAdmin ||
+        allUsers.find((u: unknown) => u.role === "admin") ||
+        allUsers[0];
       if (!admin) {
         return res.json({ error: "No active agent found" });
       }
 
       // Assign all orphaned conversations to this agent
-      const [result] = await db.execute(sql`UPDATE conversations SET assigned_to = ${admin.id}, status = ${"assigned"} WHERE status = ${"open"} AND assigned_to IS NULL`);
+      const [result] = await db.execute(
+        sql`UPDATE conversations SET assigned_to = ${admin.id}, status = ${"assigned"} WHERE status = ${"open"} AND assigned_to IS NULL`
+      );
 
       res.json({
-        assignedTo: { id: admin.id, name: admin.displayName || admin.name, role: admin.role },
+        assignedTo: {
+          id: admin.id,
+          name: admin.displayName || admin.name,
+          role: admin.role,
+        },
         result: result,
       });
-  app.get("/api/debug/webhook-token", (_, res) => {
-    const token = process.env.WHATSAPP_VERIFY_TOKEN;
-    if (!token) {
-      return res.json({ present: false });
-    }
-    return res.json({ present: true, length: token.length, first: token[0], last: token[token.length - 1] });
-  });
+      app.get("/api/debug/webhook-token", (_, res) => {
+        const token = process.env.WHATSAPP_VERIFY_TOKEN;
+        if (!token) {
+          return res.json({ present: false });
+        }
+        return res.json({
+          present: true,
+          length: token.length,
+          first: token[0],
+          last: token[token.length - 1],
+        });
+      });
     } catch (err: unknown) {
       res.status(500).json({ error: err.message, stack: err.stack });
     }
@@ -411,17 +490,25 @@ async function startServer() {
   app.post("/api/conversations/:id/mark-read", async (req, res) => {
     try {
       const db = await getDb();
-      if (!db) { res.status(503).json({ error: "DB unavailable" }); return; }
+      if (!db) {
+        res.status(503).json({ error: "DB unavailable" });
+        return;
+      }
       const conversationId = parseInt(req.params.id, 10);
-      if (isNaN(conversationId)) { res.status(400).json({ error: "Invalid ID" }); return; }
+      if (isNaN(conversationId)) {
+        res.status(400).json({ error: "Invalid ID" });
+        return;
+      }
       await db
         .update(conversationMessages)
         .set({ readAt: new Date() })
-        .where(and(
-          eq(conversationMessages.conversationId, conversationId),
-          eq(conversationMessages.senderType, "customer"),
-          sql`${conversationMessages.readAt} IS NULL`
-        ));
+        .where(
+          and(
+            eq(conversationMessages.conversationId, conversationId),
+            eq(conversationMessages.senderType, "customer"),
+            sql`${conversationMessages.readAt} IS NULL`
+          )
+        );
       await db
         .update(conversations)
         .set({ unreadCount: 0 })
@@ -434,7 +521,7 @@ async function startServer() {
   });
 
   // Message reaction endpoint (Evolution API)
-    app.post("/api/messages/react", async (req, res) => {
+  app.post("/api/messages/react", async (req, res) => {
     try {
       const { messageId, emoji } = req.body || {};
       if (!messageId || !emoji) {
@@ -442,34 +529,62 @@ async function startServer() {
         return;
       }
       const db = await getDb();
-      if (!db) { res.status(503).json({ error: "DB unavailable" }); return; }
-      const { conversationMessages, conversations } = await import("../drizzle/schema");
+      if (!db) {
+        res.status(503).json({ error: "DB unavailable" });
+        return;
+      }
+      const { conversationMessages, conversations } =
+        await import("../drizzle/schema");
       const { eq } = await import("drizzle-orm");
       const raw = String(messageId || "");
       const clean = raw.replace(/^cm-/, "");
       const numeric = Number(clean);
       let target = null;
       if (Number.isFinite(numeric)) {
-        const rows = await db.select().from(conversationMessages).where(eq(conversationMessages.id, numeric)).limit(1);
+        const rows = await db
+          .select()
+          .from(conversationMessages)
+          .where(eq(conversationMessages.id, numeric))
+          .limit(1);
         target = rows[0] || null;
       }
       if (!target && clean && clean !== String(numeric)) {
-        const rows = await db.select().from(conversationMessages).where(eq(conversationMessages.externalId, clean)).limit(1);
+        const rows = await db
+          .select()
+          .from(conversationMessages)
+          .where(eq(conversationMessages.externalId, clean))
+          .limit(1);
         target = rows[0] || null;
       }
       if (!target) {
-        const rows = await db.select().from(conversationMessages).where(eq(conversationMessages.externalId, raw)).limit(1);
+        const rows = await db
+          .select()
+          .from(conversationMessages)
+          .where(eq(conversationMessages.externalId, raw))
+          .limit(1);
         target = rows[0] || null;
       }
       if (!target) {
-        res.status(404).json({ error: "Mensagem nao encontrada para reacao", messageId: raw });
+        res
+          .status(404)
+          .json({
+            error: "Mensagem nao encontrada para reacao",
+            messageId: raw,
+          });
         return;
       }
-      await db.update(conversationMessages).set({ reaction: emoji }).where(eq(conversationMessages.id, target.id));
+      await db
+        .update(conversationMessages)
+        .set({ reaction: emoji })
+        .where(eq(conversationMessages.id, target.id));
       let remoteJid = String(target.remoteJid || "");
       let to = remoteJid;
       if (!remoteJid || !remoteJid.includes("@")) {
-        const convs = await db.select().from(conversations).where(eq(conversations.id, target.conversationId)).limit(1);
+        const convs = await db
+          .select()
+          .from(conversations)
+          .where(eq(conversations.id, target.conversationId))
+          .limit(1);
         const phone = String(convs[0]?.customerPhone || "");
         const digits = phone.replace(/\D/g, "");
         if (digits) {
@@ -480,18 +595,41 @@ async function startServer() {
       if (remoteJid) {
         try {
           const { sendReaction } = await import("./messaging");
-          await sendReaction({ to, messageId: target.externalId || String(target.id), remoteJid, emoji, fromMe: target.senderType === "agent" });
-          console.log("[api/messages/react] Reacao enviada:", emoji, "para", remoteJid);
+          await sendReaction({
+            to,
+            messageId: target.externalId || String(target.id),
+            remoteJid,
+            emoji,
+            fromMe: target.senderType === "agent",
+          });
+          console.log(
+            "[api/messages/react] Reacao enviada:",
+            emoji,
+            "para",
+            remoteJid
+          );
         } catch (sendErr) {
-          console.error("[api/messages/react] Erro ao enviar reacao:", (sendErr as Error).message);
+          console.error(
+            "[api/messages/react] Erro ao enviar reacao:",
+            (sendErr as Error).message
+          );
         }
       } else {
-        console.warn("[api/messages/react] Sem remoteJid — nao enviado:", target.id);
+        console.warn(
+          "[api/messages/react] Sem remoteJid — nao enviado:",
+          target.id
+        );
       }
       try {
         const { sseManager } = await import("./_core/sse");
-        sseManager.emitToAll({ type: "message:reaction", data: { messageId: target.id, reaction: emoji }, timestamp: Date.now() });
-      } catch (e) { /* ignore */ }
+        sseManager.emitToAll({
+          type: "message:reaction",
+          data: { messageId: target.id, reaction: emoji },
+          timestamp: Date.now(),
+        });
+      } catch (e) {
+        /* ignore */
+      }
       res.json({ success: true, messageId: target.id });
     } catch (err: unknown) {
       console.error("[api/messages/react] Error:", (err as Error).message);
@@ -504,117 +642,145 @@ async function startServer() {
     try {
       // Parse multipart manually (simple approach for single file)
       const chunks: Buffer[] = [];
-      req.on('data', (chunk: Buffer) => chunks.push(chunk));
-      req.on('end', async () => {
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", async () => {
         try {
-        const rawBody = Buffer.concat(chunks);
-        console.log('[broadcast/upload] Recebido', rawBody.length, 'bytes | ct:', String(req.headers['content-type']||'').slice(0,50));
-        const contentType = req.headers['content-type'] || '';
-        
-        // Parse multipart form data
-        const boundary = contentType.split('boundary=')[1];
-        if (!boundary) {
-          res.status(400).json({ error: 'No boundary in multipart' });
-          return;
-        }
-        
-        const boundaryBuf = Buffer.from(`--${boundary}`);
-        const parts: { headers: string; body: Buffer }[] = [];
-        let start = 0;
-        
-        while (true) {
-          const idx = rawBody.indexOf(boundaryBuf, start);
-          if (idx === -1) break;
-          if (start > 0) {
-            const partData = rawBody.slice(start, idx - 2); // -2 for \r\n before boundary
-            const headerEnd = partData.indexOf('\r\n\r\n');
-            if (headerEnd !== -1) {
-              parts.push({
-                headers: partData.slice(0, headerEnd).toString(),
-                body: partData.slice(headerEnd + 4),
-              });
-            }
+          const rawBody = Buffer.concat(chunks);
+          console.log(
+            "[broadcast/upload] Recebido",
+            rawBody.length,
+            "bytes | ct:",
+            String(req.headers["content-type"] || "").slice(0, 50)
+          );
+          const contentType = req.headers["content-type"] || "";
+
+          // Parse multipart form data
+          const boundary = contentType.split("boundary=")[1];
+          if (!boundary) {
+            res.status(400).json({ error: "No boundary in multipart" });
+            return;
           }
-          start = idx + boundaryBuf.length + 2; // +2 for \r\n after boundary
-        }
-        
-        // Find the file part
-        let filePart = parts.find(p => p.headers.includes('filename='));
-        if (!filePart) {
-          res.status(400).json({ error: 'No file found in upload' });
-          return;
-        }
-        
-        // Extract filename
-        const filenameMatch = filePart.headers.match(/filename="([^"]+)"/);
-        const originalName = filenameMatch?.[1] || 'file';
-        
-        // Extract content type from part headers
-        const ctMatch = filePart.headers.match(/Content-Type:\s*([^\r\n]+)/i);
-        const mimetype = ctMatch?.[1] || 'application/octet-stream';
-        
-        // Remove trailing \r\n from body
-        let fileBuffer = filePart.body;
-        if (fileBuffer.length >= 2 && fileBuffer[fileBuffer.length - 2] === 0x0D && fileBuffer[fileBuffer.length - 1] === 0x0A) {
-          fileBuffer = fileBuffer.slice(0, -2);
-        }
-        
-        // Upload to R2
-        const { uploadToR2 } = await import('./r2-client.js');
-        const result = await uploadToR2(fileBuffer, originalName, mimetype);
-        
-        res.json({
-          fileUrl: result.url,
-          fileName: originalName,
-          fileType: mimetype,
-          fileSize: fileBuffer.length,
-        });
-        console.log('[broadcast/upload] OK:', originalName, fileBuffer.length + ' bytes ->', String(result.url).substring(0,70));
+
+          const boundaryBuf = Buffer.from(`--${boundary}`);
+          const parts: { headers: string; body: Buffer }[] = [];
+          let start = 0;
+
+          while (true) {
+            const idx = rawBody.indexOf(boundaryBuf, start);
+            if (idx === -1) break;
+            if (start > 0) {
+              const partData = rawBody.slice(start, idx - 2); // -2 for \r\n before boundary
+              const headerEnd = partData.indexOf("\r\n\r\n");
+              if (headerEnd !== -1) {
+                parts.push({
+                  headers: partData.slice(0, headerEnd).toString(),
+                  body: partData.slice(headerEnd + 4),
+                });
+              }
+            }
+            start = idx + boundaryBuf.length + 2; // +2 for \r\n after boundary
+          }
+
+          // Find the file part
+          let filePart = parts.find(p => p.headers.includes("filename="));
+          if (!filePart) {
+            res.status(400).json({ error: "No file found in upload" });
+            return;
+          }
+
+          // Extract filename
+          const filenameMatch = filePart.headers.match(/filename="([^"]+)"/);
+          const originalName = filenameMatch?.[1] || "file";
+
+          // Extract content type from part headers
+          const ctMatch = filePart.headers.match(/Content-Type:\s*([^\r\n]+)/i);
+          const mimetype = ctMatch?.[1] || "application/octet-stream";
+
+          // Remove trailing \r\n from body
+          let fileBuffer = filePart.body;
+          if (
+            fileBuffer.length >= 2 &&
+            fileBuffer[fileBuffer.length - 2] === 0x0d &&
+            fileBuffer[fileBuffer.length - 1] === 0x0a
+          ) {
+            fileBuffer = fileBuffer.slice(0, -2);
+          }
+
+          // Upload to R2
+          const { uploadToR2 } = await import("./r2-client.js");
+          const result = await uploadToR2(fileBuffer, originalName, mimetype);
+
+          res.json({
+            fileUrl: result.url,
+            fileName: originalName,
+            fileType: mimetype,
+            fileSize: fileBuffer.length,
+          });
+          console.log(
+            "[broadcast/upload] OK:",
+            originalName,
+            fileBuffer.length + " bytes ->",
+            String(result.url).substring(0, 70)
+          );
         } catch (endErr: unknown) {
-          console.error('[broadcast/upload] Error no processamento:', (endErr as Error)?.message || String(endErr));
-          try { res.status(500).json({ error: (endErr as Error)?.message || 'Erro interno no upload' }); } catch (_e) {}
+          console.error(
+            "[broadcast/upload] Error no processamento:",
+            (endErr as Error)?.message || String(endErr)
+          );
+          try {
+            res
+              .status(500)
+              .json({
+                error: (endErr as Error)?.message || "Erro interno no upload",
+              });
+          } catch (_e) {}
         }
       });
     } catch (err: unknown) {
-      console.error('[broadcast/upload] Error:', (err as Error)?.message || String(err));
+      console.error(
+        "[broadcast/upload] Error:",
+        (err as Error)?.message || String(err)
+      );
       res.status(500).json({ error: err.message });
     }
   });
 
   // Logging middleware for debugging
   app.use((req, res, next) => {
-    console.log('[Request]', req.method, req.originalUrl || req.url);
+    console.log("[Request]", req.method, req.originalUrl || req.url);
     next();
   });
 
-
   // Debug: Webhook token info (length and first/last char only for safety)
   app.get("*", (req, res) => {
-    console.log('[SPA] Hit', req.method, req.originalUrl || req.url, req.path);
+    console.log("[SPA] Hit", req.method, req.originalUrl || req.url, req.path);
     if (!req.path.startsWith("/api")) {
       // Try multiple possible paths for index.html
       const possibleIndexPaths = [
-        path.resolve(process.cwd(), 'dist/public/index.html'),
-        path.resolve(process.cwd(), 'client/dist/index.html'),
-        path.resolve(__dirname, '../dist/public/index.html'),
-        path.resolve(__dirname, 'public/index.html'),
+        path.resolve(process.cwd(), "dist/public/index.html"),
+        path.resolve(process.cwd(), "client/dist/index.html"),
+        path.resolve(__dirname, "../dist/public/index.html"),
+        path.resolve(__dirname, "public/index.html"),
       ];
-      
+
       let indexPath = null;
       for (const p of possibleIndexPaths) {
         if (require("fs").existsSync(p)) {
           indexPath = p;
-          console.log('[SPA] Using index.html:', p);
+          console.log("[SPA] Using index.html:", p);
           break;
         }
       }
-      
+
       if (!indexPath) {
-        console.error('[SPA] ERROR: index.html not found in:', possibleIndexPaths);
+        console.error(
+          "[SPA] ERROR: index.html not found in:",
+          possibleIndexPaths
+        );
         return res.status(404).json({ error: "Frontend not found" });
       }
-      
-      res.sendFile(indexPath, (err) => {
+
+      res.sendFile(indexPath, err => {
         if (err) {
           console.error("[SPA Fallback] File not found:", indexPath);
           res.status(404).json({ error: "Frontend not found" });
@@ -628,7 +794,7 @@ async function startServer() {
   const PORT = process.env.PORT || 3000;
   console.log(`[Server] Attempting to listen on port ${PORT}...`);
 
-startWebhookGuard();
+  startWebhookGuard();
 
   const server = app.listen(PORT, "0.0.0.0", () => {
     console.log("[Server] ✅ Successfully listening on port", PORT);
@@ -636,50 +802,80 @@ startWebhookGuard();
     console.log("[Server] Health check endpoint: /api/health");
 
     // Start broadcast recovery worker (reprocesses stuck broadcasts)
-    import('./workers/broadcast-recovery.js').then(({ startBroadcastRecoveryWorker }) => {
-      startBroadcastRecoveryWorker();
-    }).catch(err => {
-      console.warn('[Server] ⚠️ Failed to start broadcast recovery worker:', err.message);
-    })
-    import('./workers/storage-cleanup.js').then(({ startStorageCleanupWorker }) => {
-      startStorageCleanupWorker();
-    }).catch(err => {
-      console.warn('[Server] Failed to start storage cleanup worker:', err?.message || err);
-    });
+    import("./workers/broadcast-recovery.js")
+      .then(({ startBroadcastRecoveryWorker }) => {
+        startBroadcastRecoveryWorker();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] ⚠️ Failed to start broadcast recovery worker:",
+          err.message
+        );
+      });
+    import("./workers/storage-cleanup.js")
+      .then(({ startStorageCleanupWorker }) => {
+        startStorageCleanupWorker();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] Failed to start storage cleanup worker:",
+          err?.message || err
+        );
+      });
     // [REFILL-REMINDER] Avisos automáticos de medicamento acabando (CRM -> WhatsApp).
     // O login do atendente também dispara via reminders.processRefillReminders.
-    import('./services/refill-reminders.js').then(({ startRefillReminderWorker }) => {
-      startRefillReminderWorker();
-    }).catch(err => {
-      console.warn('[Server] Failed to start refill reminder worker:', err?.message || err);
-    });
+    import("./services/refill-reminders.js")
+      .then(({ startRefillReminderWorker }) => {
+        startRefillReminderWorker();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] Failed to start refill reminder worker:",
+          err?.message || err
+        );
+      });
     // [fix-worker] Iniciar workers de processamento de mensagens (CAUSA RAIZ do "para de chegar").
     // startFlowEngine: processa pending_messages / automações / visual flows.
     // startChatbot: processa fluxos de chatbot e pesquisas.
     // startMobileSyncProcessor: processa fila de mensagens enviadas do celular (fromMe).
-    import('./flow-engine.js').then(({ startFlowEngine }) => {
-      startFlowEngine();
-    }).catch(err => {
-      console.warn('[Server] ⚠️ Failed to start flow engine worker:', err.message);
-    });
-    import('./chatbot.js').then(({ startChatbot }) => {
-      startChatbot();
-    }).catch(err => {
-      console.warn('[Server] ⚠️ Failed to start chatbot worker:', err.message);
-    });
-    import('./queue/mobile-sync.js').then(({ startMobileSyncProcessor }) => {
-      startMobileSyncProcessor();
-    }).catch(err => {
-      console.warn('[Server] ⚠️ Failed to start mobile sync worker:', err.message);
-    });
+    import("./flow-engine.js")
+      .then(({ startFlowEngine }) => {
+        startFlowEngine();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] ⚠️ Failed to start flow engine worker:",
+          err.message
+        );
+      });
+    import("./chatbot.js")
+      .then(({ startChatbot }) => {
+        startChatbot();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] ⚠️ Failed to start chatbot worker:",
+          err.message
+        );
+      });
+    import("./queue/mobile-sync.js")
+      .then(({ startMobileSyncProcessor }) => {
+        startMobileSyncProcessor();
+      })
+      .catch(err => {
+        console.warn(
+          "[Server] ⚠️ Failed to start mobile sync worker:",
+          err.message
+        );
+      });
   });
 
-  server.on('error', (error) => {
+  server.on("error", error => {
     console.error("[Server] ❌ Failed to start server:", error);
   });
 }
 
-startServer().catch((err) => {
+startServer().catch(err => {
   console.error("[Server] Failed to start:", err);
   process.exit(1);
 });

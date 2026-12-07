@@ -7,6 +7,7 @@ import { aiRouter } from "../routers-ai";
 import { apiConfigRouter } from "../routers-api-config";
 import { automationRouter } from "../routers-automation";
 import { babyShowerRouter } from "../routers-baby-shower";
+import { babyShowerUploadRouter } from "../routers-baby-shower-upload";
 import { broadcastRouter } from "../routers-broadcast";
 import { contactFetchRouter } from "../routers-contact-fetch";
 import { conversationsRouter } from "../routers-conversations";
@@ -44,6 +45,7 @@ export const appRouter = router({
   apiConfig: apiConfigRouter,
   automation: automationRouter,
   babyShower: babyShowerRouter,
+  babyShowerUpload: babyShowerUploadRouter,
   broadcast: broadcastRouter,
   contactFetch: contactFetchRouter,
   conversations: conversationsRouter,

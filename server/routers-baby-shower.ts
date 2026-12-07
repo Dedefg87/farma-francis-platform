@@ -10,8 +10,8 @@ import {
   crmTasks,
   integrationSettings,
 } from "../drizzle/schema";
-import { eq, and, gt, desc, asc, sql, inArray, SQL } from "drizzle-orm";
-import { randomUUID, randomBytes } from "node:crypto";
+import { eq, and, gt, desc, asc, sql, inArray, lt } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
 import { sendWhatsAppNotification } from "./services/whatsapp.js";
 import { ShoppingCartCleanupService } from "./services/shopping-cart-cleanup.js";
 
@@ -19,41 +19,52 @@ const generateEventCode = () => {
   const date = new Date();
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
-  const random = Math.floor(Math.random() * 999).toString().padStart(3, "0");
-  const code = `CHA${year}${month}${random}`;
-  return code.trim();
+  const random = randomBytes(4).toString("hex").toUpperCase();
+  return `CHA${year}${month}${random}`.trim();
 };
 
 const sanitizeUrl = (url: string): string => {
-  return url.replace(/\s+/g, '').replace(/\n/g, '').trim();
+  return url.replace(/\s+/g, "").replace(/\n/g, "").trim();
 };
 
+function parseDateOnly(value?: string | null): Date | null {
+  if (!value || value.trim() === "") return null;
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(value.trim())
+    ? `${value.trim()}T00:00:00.000Z`
+    : value.trim();
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) throw new Error("Data inválida");
+  return parsed;
+}
+
 const createEventSchema = z.object({
-  motherCustomerId: z.number(),
-  eventName: z.string().min(3).max(255),
+  motherCustomerId: z.number().optional(),
+  motherName: z.string().min(2).max(255).optional(),
+  motherPhone: z.string().min(8).max(30).optional(),
+  eventName: z.string().trim().min(3).max(255),
   babyName: z.string().max(255).optional(),
   expectedDueDate: z.string().optional(),
   eventDate: z.string().optional(),
-  targetAmount: z.number().optional(),
+  targetAmount: z.number().nonnegative().optional(),
   welcomeMessage: z.string().optional(),
 });
 
 const createPackageSchema = z.object({
   eventId: z.number(),
-  packageName: z.string().min(2).max(120),
+  packageName: z.string().trim().min(2).max(120),
   description: z.string().optional(),
   giftType: z.enum(["diapers", "wipes", "money", "product"]),
-  quantityRepresented: z.number().default(1),
+  quantityRepresented: z.number().int().positive().default(1),
   sizeLabel: z.string().optional(),
   price: z.number().positive(),
-  stockLimit: z.number().optional(),
+  stockLimit: z.number().int().nonnegative().optional(),
   imageUrl: z.string().optional(),
 });
 
 const createPurchaseSchema = z.object({
   eventId: z.number(),
   packageId: z.number(),
-  guestName: z.string().min(2).max(255),
+  guestName: z.string().trim().min(2).max(255),
   guestPhone: z.string().optional(),
   guestEmail: z.string().email().optional(),
   messageToParents: z.string().optional(),
@@ -74,57 +85,98 @@ export const babyShowerRouter = router({
     .input(createEventSchema)
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
+      if (!db) {
+        throw new Error("Database not available");
+      }
+
+      let motherCustomerId = input.motherCustomerId;
+      if (!motherCustomerId) {
+        const motherName = input.motherName?.trim();
+        const motherPhone = input.motherPhone?.trim();
+        if (!motherName || !motherPhone) {
+          throw new Error("Nome e telefone da mãe são obrigatórios");
+        }
+
+        const { findOrCreateCustomerByPhone } =
+          await import("./db-messages.js");
+        const mother = await findOrCreateCustomerByPhone(
+          motherPhone,
+          motherName
+        );
+        motherCustomerId = Number(mother.id);
+      }
+
+      if (!motherCustomerId || !Number.isFinite(motherCustomerId)) {
+        throw new Error("Não foi possível identificar a cliente responsável");
+      }
+
       const eventCode = generateEventCode();
-      const baseUrl = process.env.PUBLIC_BASE_URL || "https://farmafrancis.up.railway.app";
+      const baseUrl =
+        process.env.PUBLIC_BASE_URL || "https://farmafrancis.up.railway.app";
       const publicLink = `${baseUrl}/cha-de-bebe/${eventCode}`;
 
       // Validar e converter datas - string vazia deve ser null
-      const expectedDueDate = input.expectedDueDate && input.expectedDueDate.trim() !== '' 
-        ? input.expectedDueDate 
-        : null;
-      const eventDate = input.eventDate && input.eventDate.trim() !== '' 
-        ? input.eventDate 
-        : null;
+      const expectedDueDate = parseDateOnly(input.expectedDueDate);
+      const eventDate = parseDateOnly(input.eventDate);
 
-      const [event] = await db.insert(babyShowerEvents).values({
-        motherCustomerId: input.motherCustomerId,
+      const insertResult = await db.insert(babyShowerEvents).values({
+        motherCustomerId: Number(motherCustomerId),
         eventCode,
         eventName: input.eventName,
-      babyName: input.babyName || null,
+        babyName: input.babyName || null,
         expectedDueDate,
         eventDate,
         targetAmount: input.targetAmount?.toString() || null,
         publicLink,
         welcomeMessage: input.welcomeMessage || null,
-      } as any);
+      });
+      const rawId = Array.isArray(insertResult)
+        ? insertResult[0]?.insertId
+        : ((insertResult as any)?.insertId ??
+          (insertResult as any)?.lastInsertRowid);
+      const eventId = Number(rawId);
+      if (!eventId || Number.isNaN(eventId)) {
+        throw new Error("Não foi possível obter o ID do evento criado");
+      }
 
-      return { success: true, eventId: Number(event.insertId), eventCode, publicLink };
+      return { success: true, eventId, eventCode, publicLink };
     }),
 
   listEvents: protectedProcedure
-    .input(z.object({
-      status: z.enum(["active", "closed", "cancelled"]).optional(),
-      motherCustomerId: z.number().optional(),
-      limit: z.number().default(50),
-      offset: z.number().default(0),
-    }))
+    .input(
+      z.object({
+        status: z.enum(["active", "closed", "cancelled"]).optional(),
+        motherCustomerId: z.number().optional(),
+        limit: z.number().default(50),
+        offset: z.number().default(0),
+      })
+    )
     .query(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      
-      const baseQuery = db.select({
-        event: babyShowerEvents,
-        motherName: customers.name,
-        motherPhone: customers.phone,
-      }).from(babyShowerEvents).leftJoin(customers, eq(babyShowerEvents.motherCustomerId, customers.id));
+      if (!db) {
+        throw new Error("Database not available");
+      }
+
+      const baseQuery = db
+        .select({
+          event: babyShowerEvents,
+          motherName: customers.name,
+          motherPhone: customers.phone,
+        })
+        .from(babyShowerEvents)
+        .leftJoin(
+          customers,
+          eq(babyShowerEvents.motherCustomerId, customers.id)
+        );
 
       if (input.status && input.motherCustomerId) {
         return await baseQuery
-          .where(and(
-            eq(babyShowerEvents.status, input.status),
-            eq(babyShowerEvents.motherCustomerId, input.motherCustomerId)
-          ))
+          .where(
+            and(
+              eq(babyShowerEvents.status, input.status),
+              eq(babyShowerEvents.motherCustomerId, input.motherCustomerId)
+            )
+          )
           .orderBy(desc(babyShowerEvents.createdAt))
           .limit(input.limit)
           .offset(input.offset);
@@ -153,24 +205,38 @@ export const babyShowerRouter = router({
     .input(z.object({ code: z.string() }))
     .query(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
-      
-      const [event] = await db.select({
-        event: babyShowerEvents,
-        motherName: customers.name,
-      }).from(babyShowerEvents)
-        .leftJoin(customers, eq(babyShowerEvents.motherCustomerId, customers.id))
+      if (!db) {
+        throw new Error("Database not available");
+      }
+
+      const [event] = await db
+        .select({
+          event: babyShowerEvents,
+          motherName: customers.name,
+        })
+        .from(babyShowerEvents)
+        .leftJoin(
+          customers,
+          eq(babyShowerEvents.motherCustomerId, customers.id)
+        )
         .where(eq(babyShowerEvents.eventCode, input.code))
         .limit(1);
 
       if (!event) throw new Error("Evento não encontrado");
 
-      const packages = await db.select().from(babyShowerGiftPackages)
-        .where(and(
-          eq(babyShowerGiftPackages.eventId, event.event.id),
-          eq(babyShowerGiftPackages.isActive, 1)
-        ))
-        .orderBy(asc(babyShowerGiftPackages.displayOrder), asc(babyShowerGiftPackages.id));
+      const packages = await db
+        .select()
+        .from(babyShowerGiftPackages)
+        .where(
+          and(
+            eq(babyShowerGiftPackages.eventId, event.event.id),
+            eq(babyShowerGiftPackages.isActive, 1)
+          )
+        )
+        .orderBy(
+          asc(babyShowerGiftPackages.displayOrder),
+          asc(babyShowerGiftPackages.id)
+        );
 
       return { event: event.event, motherName: event.motherName, packages };
     }),
@@ -179,66 +245,96 @@ export const babyShowerRouter = router({
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const [event] = await db.select({
-        event: babyShowerEvents,
-        motherName: customers.name,
-        motherPhone: customers.phone,
-      }).from(babyShowerEvents).leftJoin(customers, eq(babyShowerEvents.motherCustomerId, customers.id))
-        .where(eq(babyShowerEvents.id, input.id)).limit(1);
+      if (!db) {
+        throw new Error("Database not available");
+      }
+      const [event] = await db
+        .select({
+          event: babyShowerEvents,
+          motherName: customers.name,
+          motherPhone: customers.phone,
+        })
+        .from(babyShowerEvents)
+        .leftJoin(
+          customers,
+          eq(babyShowerEvents.motherCustomerId, customers.id)
+        )
+        .where(eq(babyShowerEvents.id, input.id))
+        .limit(1);
 
       if (!event) throw new Error("Evento não encontrado");
 
-      const packages = await db.select().from(babyShowerGiftPackages)
+      const packages = await db
+        .select()
+        .from(babyShowerGiftPackages)
         .where(eq(babyShowerGiftPackages.eventId, input.id))
-        .orderBy(asc(babyShowerGiftPackages.displayOrder), asc(babyShowerGiftPackages.id));
-      const purchases = await db.select().from(babyShowerPurchases)
+        .orderBy(
+          asc(babyShowerGiftPackages.displayOrder),
+          asc(babyShowerGiftPackages.id)
+        );
+      const purchases = await db
+        .select()
+        .from(babyShowerPurchases)
         .where(eq(babyShowerPurchases.eventId, input.id))
         .orderBy(desc(babyShowerPurchases.createdAt));
-      const withdrawals = await db.select().from(babyShowerWithdrawals)
+      const withdrawals = await db
+        .select()
+        .from(babyShowerWithdrawals)
         .where(eq(babyShowerWithdrawals.eventId, input.id));
 
       return { ...event, packages, purchases, withdrawals };
     }),
 
   updateEvent: protectedProcedure
-    .input(z.object({
-      id: z.number(),
-      eventName: z.string().optional(),
-      babyName: z.string().optional(),
-      expectedDueDate: z.string().optional(),
-      eventDate: z.string().optional(),
-      targetAmount: z.number().optional(),
-      status: z.enum(["active", "closed", "cancelled"]).optional(),
-      whatsappNumber: z.string().optional(),
-      welcomeMessage: z.string().optional(),
-    }))
+    .input(
+      z.object({
+        id: z.number(),
+        eventName: z.string().optional(),
+        babyName: z.string().optional(),
+        expectedDueDate: z.string().optional(),
+        eventDate: z.string().optional(),
+        targetAmount: z.number().nonnegative().optional(),
+        status: z.enum(["active", "closed", "cancelled"]).optional(),
+        whatsappNumber: z.string().optional(),
+        welcomeMessage: z.string().optional(),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const updates: unknown = {};
-      if (input.eventName) updates.eventName = input.eventName;
-      if (input.babyName !== undefined) updates.babyName = input.babyName || null;
+      if (!db) {
+        throw new Error("Database not available");
+      }
+      const updates: Partial<typeof babyShowerEvents.$inferInsert> = {};
+      if (input.eventName !== undefined) {
+        if (input.eventName.trim().length < 3)
+          throw new Error("Nome do evento muito curto");
+        updates.eventName = input.eventName.trim();
+      }
+      if (input.babyName !== undefined)
+        updates.babyName = input.babyName || null;
       // Tratar strings vazias como null para campos DATE
       if (input.expectedDueDate !== undefined) {
-        updates.expectedDueDate = input.expectedDueDate && input.expectedDueDate.trim() !== '' 
-          ? input.expectedDueDate 
-          : null;
+        updates.expectedDueDate = parseDateOnly(input.expectedDueDate);
       }
       if (input.eventDate !== undefined) {
-        updates.eventDate = input.eventDate && input.eventDate.trim() !== '' 
-          ? input.eventDate 
-          : null;
+        updates.eventDate = parseDateOnly(input.eventDate);
       }
-      if (input.targetAmount !== undefined) updates.targetAmount = input.targetAmount?.toString() || null;
+      if (input.targetAmount !== undefined)
+        updates.targetAmount = input.targetAmount?.toString() || null;
       if (input.status) {
         updates.status = input.status;
         if (input.status === "closed") updates.closedAt = new Date();
+        if (input.status === "active") updates.closedAt = null;
       }
-      if (input.whatsappNumber !== undefined) updates.whatsappNumber = input.whatsappNumber || null;
-      if (input.welcomeMessage !== undefined) updates.welcomeMessage = input.welcomeMessage || null;
+      if (input.whatsappNumber !== undefined)
+        updates.whatsappNumber = input.whatsappNumber || null;
+      if (input.welcomeMessage !== undefined)
+        updates.welcomeMessage = input.welcomeMessage || null;
 
-      await db.update(babyShowerEvents).set(updates).where(eq(babyShowerEvents.id, input.id));
+      await db
+        .update(babyShowerEvents)
+        .set(updates)
+        .where(eq(babyShowerEvents.id, input.id));
       return { success: true };
     }),
 
@@ -246,8 +342,10 @@ export const babyShowerRouter = router({
     .input(createPackageSchema)
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const [pkg] = await db.insert(babyShowerGiftPackages).values({
+      if (!db) {
+        throw new Error("Database not available");
+      }
+      const insertResult = await db.insert(babyShowerGiftPackages).values({
         eventId: input.eventId,
         packageName: input.packageName,
         description: input.description || null,
@@ -255,70 +353,78 @@ export const babyShowerRouter = router({
         quantityRepresented: input.quantityRepresented,
         sizeLabel: input.sizeLabel || null,
         price: input.price.toString(),
-        stockLimit: input.stockLimit || null,
+        stockLimit: input.stockLimit ?? null,
         imageUrl: input.imageUrl || null,
-      } as any);
-      return { success: true, packageId: Number(pkg.insertId) };
+      });
+      const rawId = Array.isArray(insertResult)
+        ? insertResult[0]?.insertId
+        : ((insertResult as any)?.insertId ??
+          (insertResult as any)?.lastInsertRowid);
+      return { success: true, packageId: Number(rawId) || 0 };
     }),
 
   updatePackage: protectedProcedure
-    .input(z.object({
-      id: z.number(),
-      packageName: z.string().optional(),
-      description: z.string().optional(),
-      price: z.number().optional(),
-      imageUrl: z.string().optional(),
-      isActive: z.number().optional(),
-    }))
+    .input(
+      z.object({
+        id: z.number(),
+        packageName: z.string().optional(),
+        description: z.string().optional(),
+        price: z.number().positive().optional(),
+        imageUrl: z.string().optional(),
+        isActive: z.number().optional(),
+        giftType: z.enum(["diapers", "wipes", "money", "product"]).optional(),
+        quantityRepresented: z.number().int().positive().optional(),
+        sizeLabel: z.string().optional(),
+        stockLimit: z.number().int().nonnegative().optional().nullable(),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
-      
-      // Build update using Drizzle's SQL template
-      const conditions: SQL[] = [];
-      
-      if (input.packageName) {
-        conditions.push(sql`package_name = ${input.packageName}`);
+      if (!db) {
+        throw new Error("Database not available");
       }
-      if (input.description !== undefined) {
-        conditions.push(sql`description = ${input.description || null}`);
+
+      const updates: Partial<typeof babyShowerGiftPackages.$inferInsert> = {};
+      if (input.packageName !== undefined) {
+        if (input.packageName.trim().length < 2)
+          throw new Error("Nome do produto muito curto");
+        updates.packageName = input.packageName.trim();
       }
-      if (input.price !== undefined) {
-        conditions.push(sql`price = ${input.price.toFixed(2)}`);
-      }
-      if (input.imageUrl !== undefined) {
-        conditions.push(sql`image_url = ${input.imageUrl || null}`);
-      }
-      if (input.isActive !== undefined) {
-        conditions.push(sql`is_active = ${input.isActive}`);
-      }
-      
-      if (conditions.length === 0) {
-        return { success: true };
-      }
-      
-      // Join conditions with comma
-      const setClause = sql.join(conditions, sql`, `);
-      
-      await db.execute(sql`
-        UPDATE baby_shower_gift_packages 
-        SET ${setClause}
-        WHERE id = ${input.id}
-      `);
-      
+      if (input.description !== undefined)
+        updates.description = input.description || null;
+      if (input.price !== undefined) updates.price = input.price.toFixed(2);
+      if (input.imageUrl !== undefined)
+        updates.imageUrl = input.imageUrl || null;
+      if (input.isActive !== undefined) updates.isActive = input.isActive;
+      if (input.giftType !== undefined) updates.giftType = input.giftType;
+      if (input.quantityRepresented !== undefined)
+        updates.quantityRepresented = input.quantityRepresented;
+      if (input.sizeLabel !== undefined)
+        updates.sizeLabel = input.sizeLabel || null;
+      if (input.stockLimit !== undefined) updates.stockLimit = input.stockLimit;
+
+      if (Object.keys(updates).length === 0) return { success: true };
+      await db
+        .update(babyShowerGiftPackages)
+        .set(updates)
+        .where(eq(babyShowerGiftPackages.id, input.id));
       return { success: true };
     }),
 
   // Reordenar pacotes (drag-and-drop)
   reorderPackages: protectedProcedure
-    .input(z.object({
-      eventId: z.number(),
-      packageIds: z.array(z.number()), // Nova ordem de IDs
-    }))
+    .input(
+      z.object({
+        eventId: z.number(),
+        packageIds: z.array(z.number()), // Nova ordem de IDs
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
-      
+      if (!db) {
+        throw new Error("Database not available");
+      }
+
       // Atualizar a ordem de cada pacote
       for (let i = 0; i < input.packageIds.length; i++) {
         await db.execute(sql`
@@ -327,21 +433,27 @@ export const babyShowerRouter = router({
           WHERE id = ${input.packageIds[i]} AND event_id = ${input.eventId}
         `);
       }
-      
+
       return { success: true };
     }),
 
   // Deletar pacote
   deletePackage: protectedProcedure
-    .input(z.object({
-      id: z.number(),
-    }))
+    .input(
+      z.object({
+        id: z.number(),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
+      if (!db) {
+        throw new Error("Database not available");
+      }
 
       // Verificar se existem compras associadas
-      const purchases = await db.select().from(babyShowerPurchases)
+      const purchases = await db
+        .select()
+        .from(babyShowerPurchases)
         .where(eq(babyShowerPurchases.packageId, input.id))
         .limit(1);
 
@@ -352,7 +464,11 @@ export const babyShowerRouter = router({
           SET is_active = 0
           WHERE id = ${input.id}
         `);
-        return { success: true, action: "deactivated", message: "Produto desativado (possui compras associadas)" };
+        return {
+          success: true,
+          action: "deactivated",
+          message: "Produto desativado (possui compras associadas)",
+        };
       }
 
       // Se não houver compras, deletar permanentemente
@@ -360,113 +476,209 @@ export const babyShowerRouter = router({
         DELETE FROM baby_shower_gift_packages 
         WHERE id = ${input.id}
       `);
-      return { success: true, action: "deleted", message: "Produto excluído com sucesso" };
+      return {
+        success: true,
+        action: "deleted",
+        message: "Produto excluído com sucesso",
+      };
     }),
 
   createPurchase: publicProcedure
     .input(createPurchaseSchema)
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const [pkg] = await db.select().from(babyShowerGiftPackages)
-        .where(eq(babyShowerGiftPackages.id, input.packageId)).limit(1);
+      if (!db) {
+        throw new Error("Database not available");
+      }
 
+      const [pkg] = await db
+        .select()
+        .from(babyShowerGiftPackages)
+        .where(eq(babyShowerGiftPackages.id, input.packageId))
+        .limit(1);
       if (!pkg) throw new Error("Pacote não encontrado");
-      if (pkg.stockLimit && (pkg.soldCount ?? 0) >= pkg.stockLimit) throw new Error("Cotas esgotadas");
+      if (!pkg.isActive) throw new Error("Pacote indisponível");
+      if (Number(pkg.eventId) !== Number(input.eventId)) {
+        throw new Error("Pacote não pertence a este evento");
+      }
 
-      const confirmationToken = randomBytes(32).toString("hex"); // Gera token seguro
+      const [event] = await db
+        .select()
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, input.eventId))
+        .limit(1);
+      if (!event) throw new Error("Evento não encontrado");
+      if (event.status !== "active")
+        throw new Error("Evento não está recebendo presentes");
 
-      const [purchase] = await db.insert(babyShowerPurchases).values({
+      const expectedAmount = Number(pkg.price);
+      if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+        throw new Error("Preço do pacote inválido");
+      }
+      const submittedAmount = Number(input.amountPaid);
+      if (
+        !Number.isFinite(submittedAmount) ||
+        Math.abs(submittedAmount - expectedAmount) > 0.001
+      ) {
+        throw new Error(
+          `Valor incorreto. O valor do pacote é R$ ${expectedAmount.toFixed(2)}`
+        );
+      }
+
+      const reservedRows = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(babyShowerPurchases)
+        .where(
+          and(
+            eq(babyShowerPurchases.packageId, input.packageId),
+            inArray(babyShowerPurchases.paymentStatus, ["pending", "paid"])
+          )
+        );
+      const reservedCount = Number(reservedRows[0]?.count || 0);
+      if (pkg.stockLimit != null && reservedCount >= Number(pkg.stockLimit)) {
+        throw new Error("Cotas esgotadas");
+      }
+
+      const confirmationToken = randomBytes(32).toString("hex");
+
+      const insertResult = await db.insert(babyShowerPurchases).values({
         eventId: input.eventId,
         packageId: input.packageId,
-        guestName: input.guestName,
+        guestName: input.guestName.trim(),
         guestPhone: input.guestPhone || null,
         guestEmail: input.guestEmail || null,
         messageToParents: input.messageToParents || null,
-        amountPaid: input.amountPaid.toString(),
+        amountPaid: expectedAmount.toFixed(2),
         paymentStatus: "pending",
         confirmationToken,
-      } as any);
+      });
+      const rawId = Array.isArray(insertResult)
+        ? insertResult[0]?.insertId
+        : ((insertResult as any)?.insertId ??
+          (insertResult as any)?.lastInsertRowid);
+      const purchaseId = Number(rawId);
+      if (!purchaseId || Number.isNaN(purchaseId)) {
+        throw new Error("Não foi possível registrar o presente");
+      }
 
-      return { success: true, purchaseId: Number(purchase.insertId), confirmationToken };
+      return { success: true, purchaseId, confirmationToken };
     }),
 
   confirmPayment: protectedProcedure
-    .input(z.object({
-      purchaseId: z.number(),
-      paymentStatus: z.enum(["pending", "paid", "failed", "refunded"]),
-      paymentMethod: z.string().optional(),
-      paymentReference: z.string().optional(),
-    }))
+    .input(
+      z.object({
+        purchaseId: z.number(),
+        paymentStatus: z.enum(["pending", "paid", "failed", "refunded"]),
+        paymentMethod: z.string().optional(),
+        paymentReference: z.string().optional(),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const [purchase] = await db.select().from(babyShowerPurchases)
-        .where(eq(babyShowerPurchases.id, input.purchaseId)).limit(1);
+      if (!db) {
+        throw new Error("Database not available");
+      }
+      const [purchase] = await db
+        .select()
+        .from(babyShowerPurchases)
+        .where(eq(babyShowerPurchases.id, input.purchaseId))
+        .limit(1);
       if (!purchase) throw new Error("Compra não encontrada");
 
-      await db.update(babyShowerPurchases).set({
-        paymentStatus: input.paymentStatus,
-        paymentMethod: input.paymentMethod || null,
-        paymentReference: input.paymentReference || null,
-        paidAt: input.paymentStatus === "paid" ? new Date() : null,
-      }).where(eq(babyShowerPurchases.id, input.purchaseId));
+      if (purchase.paymentStatus === "paid" && input.paymentStatus === "paid") {
+        return { success: true, alreadyProcessed: true };
+      }
+      if (purchase.paymentStatus === "paid") {
+        throw new Error("Compra já paga; não pode ser alterada sem estorno");
+      }
+
+      await db
+        .update(babyShowerPurchases)
+        .set({
+          paymentStatus: input.paymentStatus,
+          paymentMethod: input.paymentMethod || null,
+          paymentReference: input.paymentReference || null,
+          paidAt: input.paymentStatus === "paid" ? new Date() : null,
+        })
+        .where(eq(babyShowerPurchases.id, input.purchaseId));
 
       if (input.paymentStatus === "paid") {
-        const [pkg] = await db.select().from(babyShowerGiftPackages)
-          .where(eq(babyShowerGiftPackages.id, purchase.packageId)).limit(1);
-        const [event] = await db.select().from(babyShowerEvents)
-          .where(eq(babyShowerEvents.id, purchase.eventId)).limit(1);
-        
-        await db.update(babyShowerGiftPackages).set({
-          soldCount: sql`${babyShowerGiftPackages.soldCount} + 1`,
-        }).where(eq(babyShowerGiftPackages.id, purchase.packageId));
+        const [pkg] = await db
+          .select()
+          .from(babyShowerGiftPackages)
+          .where(eq(babyShowerGiftPackages.id, purchase.packageId))
+          .limit(1);
+        const [event] = await db
+          .select()
+          .from(babyShowerEvents)
+          .where(eq(babyShowerEvents.id, purchase.eventId))
+          .limit(1);
 
-        await db.update(babyShowerEvents).set({
-          walletBalance: sql`${babyShowerEvents.walletBalance} + ${purchase.amountPaid}`,
-          totalGuests: sql`${babyShowerEvents.totalGuests} + 1`,
-          totalDiapersCount: sql`${babyShowerEvents.totalDiapersCount} + ${pkg?.quantityRepresented || 1}`,
-          availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} + ${pkg?.quantityRepresented || 1}`,
-        }).where(eq(babyShowerEvents.id, purchase.eventId));
+        await db
+          .update(babyShowerGiftPackages)
+          .set({
+            soldCount: sql`${babyShowerGiftPackages.soldCount} + 1`,
+          })
+          .where(eq(babyShowerGiftPackages.id, purchase.packageId));
+
+        await db
+          .update(babyShowerEvents)
+          .set({
+            walletBalance: sql`${babyShowerEvents.walletBalance} + ${purchase.amountPaid}`,
+            totalGuests: sql`${babyShowerEvents.totalGuests} + 1`,
+            totalDiapersCount: sql`${babyShowerEvents.totalDiapersCount} + ${pkg?.quantityRepresented || 1}`,
+            availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} + ${pkg?.quantityRepresented || 1}`,
+          })
+          .where(eq(babyShowerEvents.id, purchase.eventId));
 
         // Notificar mãe via WhatsApp
         let notificationSent = 0;
         if (event) {
-          const [mother] = await db.select().from(customers)
-            .where(eq(customers.id, event.motherCustomerId)).limit(1);
-          
+          const [mother] = await db
+            .select()
+            .from(customers)
+            .where(eq(customers.id, event.motherCustomerId))
+            .limit(1);
+
           // Usar número dos pais configurado no evento, ou fallback para mother.phone
           const parentsPhone = event.whatsappNumber || mother?.phone;
           if (parentsPhone) {
-            const babyNameText = event.babyName ? `, ${event.babyName}` : "";
-            
+            const newWalletBalance =
+              Number(event.walletBalance || 0) +
+              Number(purchase.amountPaid || 0);
+
             // Mensagem principal
             let message = `🎉 *NOVO PRESENTE PARA SEU CHÁ DE BEBÊ!*\n\n`;
             message += `${purchase.guestName} acabou de presentear ${event.babyName || "o bebê"} com:\n📦 ${pkg?.packageName || "Um presente especial"}`;
-            
+
             // Adicionar quantidade contida no pacote (ex: "Contém 1 vale compras")
             const qtyPerPackage = pkg?.quantityRepresented || 1;
-            const unitLabel = qtyPerPackage > 1 ? `${qtyPerPackage} unidades` : `1 ${pkg?.packageName?.split(" ")[0] || "unidade"}`;
+            const unitLabel =
+              qtyPerPackage > 1
+                ? `${qtyPerPackage} unidades`
+                : `1 ${pkg?.packageName?.split(" ")[0] || "unidade"}`;
             message += ` (Contém ${unitLabel})\n\n`;
-            
+
             // Adicionar mensagem pessoal do convidado, se houver (EM CAIXA ALTA)
             if (purchase.messageToParents?.trim()) {
               message += `💌 *MENSAGEM DO CONVIDADO:*\n"${purchase.messageToParents.trim()}"\n\n`;
             }
-            
+
             message += `Sua Carteira Virtual foi atualizada com sucesso. 💰\n`;
-            message += `Total arrecadado: R$ ${event.walletBalance}\n\n`;
-            
+            message += `Total arrecadado: R$ ${newWalletBalance.toFixed(2)}\n\n`;
+
             // Adicionar extrato completo de todos os pacotes já comprados no evento
             message += `📋 *Extrato de presentes ganhos até o momento:*\n`;
-            
+
             // Buscar todos os pacotes vendidos (soldCount > 0) do evento
-            const allPackages = await db.select({
-              id: babyShowerGiftPackages.id,
-              packageName: babyShowerGiftPackages.packageName,
-              quantityRepresented: babyShowerGiftPackages.quantityRepresented,
-              soldCount: babyShowerGiftPackages.soldCount,
-            }).from(babyShowerGiftPackages)
+            const allPackages = await db
+              .select({
+                id: babyShowerGiftPackages.id,
+                packageName: babyShowerGiftPackages.packageName,
+                quantityRepresented: babyShowerGiftPackages.quantityRepresented,
+                soldCount: babyShowerGiftPackages.soldCount,
+              })
+              .from(babyShowerGiftPackages)
               .where(
                 and(
                   eq(babyShowerGiftPackages.eventId, event.id),
@@ -474,16 +686,18 @@ export const babyShowerRouter = router({
                 )
               )
               .orderBy(babyShowerGiftPackages.displayOrder);
-            
+
             // Listar cada pacote com sua quantidade total
             for (const p of allPackages) {
-              const totalUnits = (p.soldCount || 0) * (p.quantityRepresented || 1);
-              const unitWord = (p.quantityRepresented || 1) > 1 ? "unidades" : "unidade";
+              const totalUnits =
+                (p.soldCount || 0) * (p.quantityRepresented || 1);
+              const unitWord =
+                (p.quantityRepresented || 1) > 1 ? "unidades" : "unidade";
               message += `. ${p.packageName} (${totalUnits} ${unitWord})\n`;
             }
-            
+
             message += `\n_Obrigado por escolher a Farma Francis!_ 💙`;
-            
+
             const sent1 = await sendWhatsAppNotification({
               phone: parentsPhone,
               message,
@@ -493,17 +707,23 @@ export const babyShowerRouter = router({
             if (sent1) {
               notificationSent = 1;
             } else {
-              console.error("[ConfirmPayment] Falha ao enviar WhatsApp para", parentsPhone);
+              console.error(
+                "[ConfirmPayment] Falha ao enviar WhatsApp para",
+                parentsPhone
+              );
             }
           }
         }
 
         // Marcar notificação como enviada apenas se teve sucesso
         if (notificationSent === 1) {
-          await db.update(babyShowerPurchases).set({
-            notificationSent: 1,
-            notificationSentAt: new Date(),
-          }).where(eq(babyShowerPurchases.id, input.purchaseId));
+          await db
+            .update(babyShowerPurchases)
+            .set({
+              notificationSent: 1,
+              notificationSentAt: new Date(),
+            })
+            .where(eq(babyShowerPurchases.id, input.purchaseId));
         }
       }
 
@@ -514,15 +734,24 @@ export const babyShowerRouter = router({
     .input(createWithdrawalSchema)
     .mutation(async ({ ctx, input }) => {
       const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-      const [event] = await db.select().from(babyShowerEvents)
-        .where(eq(babyShowerEvents.id, input.eventId)).limit(1);
+      if (!db) {
+        throw new Error("Database not available");
+      }
+      const [event] = await db
+        .select()
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, input.eventId))
+        .limit(1);
       if (!event) throw new Error("Evento não encontrado");
-      if ((event.availableDiapersCount ?? 0) < input.quantity) throw new Error("Saldo insuficiente");
+      if ((event.availableDiapersCount ?? 0) < input.quantity)
+        throw new Error("Saldo insuficiente");
 
-      const [mother] = await db.select({ name: customers.name })
-        .from(customers).where(eq(customers.id, event.motherCustomerId)).limit(1);
-      
+      const [mother] = await db
+        .select({ name: customers.name })
+        .from(customers)
+        .where(eq(customers.id, event.motherCustomerId))
+        .limit(1);
+
       const taskTitle = `Separar ${input.quantity} ${input.diaperSize || ""} para ${mother?.name || "Mãe"} (Chá de Bebê)`;
 
       const [task] = await db.insert(crmTasks).values({
@@ -544,22 +773,41 @@ export const babyShowerRouter = router({
         notes: input.notes || null,
       } as any);
 
-      await db.update(babyShowerEvents).set({
-        availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} - ${input.quantity}`,
-      }).where(eq(babyShowerEvents.id, input.eventId));
+      await db
+        .update(babyShowerEvents)
+        .set({
+          availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} - ${input.quantity}`,
+        })
+        .where(eq(babyShowerEvents.id, input.eventId));
 
-      return { success: true, withdrawalId: Number(withdrawal.insertId), taskId: Number(task.insertId) };
+      return {
+        success: true,
+        withdrawalId: Number(withdrawal.insertId),
+        taskId: Number(task.insertId),
+      };
     }),
 
   getDashboardStats: protectedProcedure.query(async () => {
     const db = await getDb();
-    if (!db) { throw new Error("Database not available"); }
-    const [activeEvents] = await db.select({ count: sql<number>`COUNT(*)` })
-      .from(babyShowerEvents).where(eq(babyShowerEvents.status, "active"));
-    const [totalSales] = await db.select({ total: sql<string>`COALESCE(SUM(${babyShowerPurchases.amountPaid}), 0)` })
-      .from(babyShowerPurchases).where(eq(babyShowerPurchases.paymentStatus, "paid"));
-    const [avgTicket] = await db.select({ avg: sql<string>`COALESCE(AVG(${babyShowerPurchases.amountPaid}), 0)` })
-      .from(babyShowerPurchases).where(eq(babyShowerPurchases.paymentStatus, "paid"));
+    if (!db) {
+      throw new Error("Database not available");
+    }
+    const [activeEvents] = await db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(babyShowerEvents)
+      .where(eq(babyShowerEvents.status, "active"));
+    const [totalSales] = await db
+      .select({
+        total: sql<string>`COALESCE(SUM(${babyShowerPurchases.amountPaid}), 0)`,
+      })
+      .from(babyShowerPurchases)
+      .where(eq(babyShowerPurchases.paymentStatus, "paid"));
+    const [avgTicket] = await db
+      .select({
+        avg: sql<string>`COALESCE(AVG(${babyShowerPurchases.amountPaid}), 0)`,
+      })
+      .from(babyShowerPurchases)
+      .where(eq(babyShowerPurchases.paymentStatus, "paid"));
 
     return {
       activeEventsCount: activeEvents?.count || 0,
@@ -572,73 +820,137 @@ export const babyShowerRouter = router({
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
+      if (!db) {
+        throw new Error("Database not available");
+      }
 
       // Verificar se o evento existe
-      const [event] = await db.select().from(babyShowerEvents)
-        .where(eq(babyShowerEvents.id, input.id)).limit(1);
+      const [event] = await db
+        .select()
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, input.id))
+        .limit(1);
 
       if (!event) throw new Error("Evento não encontrado");
 
       // Pegar IDs dos packages do evento
-      const packages = await db.select({ id: babyShowerGiftPackages.id })
+      const packages = await db
+        .select({ id: babyShowerGiftPackages.id })
         .from(babyShowerGiftPackages)
         .where(eq(babyShowerGiftPackages.eventId, input.id));
 
-      const packageIds = packages.map((p) => p.id);
+      const packageIds = packages.map(p => p.id);
 
       // Deletar compras que referenciam os packages
       if (packageIds.length > 0) {
-        await db.delete(babyShowerPurchases)
+        await db
+          .delete(babyShowerPurchases)
           .where(inArray(babyShowerPurchases.packageId, packageIds));
       }
 
       // Deletar retiradas relacionadas
-      await db.delete(babyShowerWithdrawals)
+      await db
+        .delete(babyShowerWithdrawals)
         .where(eq(babyShowerWithdrawals.eventId, input.id));
 
       // Deletar pacotes de presentes
-      await db.delete(babyShowerGiftPackages)
+      await db
+        .delete(babyShowerGiftPackages)
         .where(eq(babyShowerGiftPackages.eventId, input.id));
 
       // Deletar o evento
-      await db.delete(babyShowerEvents)
+      await db
+        .delete(babyShowerEvents)
         .where(eq(babyShowerEvents.id, input.id));
 
       return { success: true };
     }),
 
   resetEvent: protectedProcedure
-    .input(z.object({
-      eventId: z.number(),
-    }))
+    .input(
+      z.object({
+        eventId: z.number(),
+      })
+    )
     .mutation(async ({ input }) => {
       const db = await getDb();
-      if (!db) { throw new Error("Database not available"); }
+      if (!db) {
+        throw new Error("Database not available");
+      }
 
-      // Verificar se o evento existe
-      const [event] = await db.select().from(babyShowerEvents)
-        .where(eq(babyShowerEvents.id, input.eventId)).limit(1);
-
+      const [event] = await db
+        .select()
+        .from(babyShowerEvents)
+        .where(eq(babyShowerEvents.id, input.eventId))
+        .limit(1);
       if (!event) throw new Error("Evento não encontrado");
 
-      // Zerar contadores do evento
-      await db.update(babyShowerEvents).set({
-        walletBalance: 0,
-        totalGuests: 0,
-        totalDiapersCount: 0,
-        availableDiapersCount: 0,
-      }).where(eq(babyShowerEvents.id, input.eventId));
-
-      // Zerar soldCount de todos os pacotes do evento
-      await db.update(babyShowerGiftPackages)
-        .set({ soldCount: 0 })
+      const paidPurchases = await db
+        .select()
+        .from(babyShowerPurchases)
+        .where(
+          and(
+            eq(babyShowerPurchases.eventId, input.eventId),
+            eq(babyShowerPurchases.paymentStatus, "paid")
+          )
+        );
+      const packages = await db
+        .select()
+        .from(babyShowerGiftPackages)
         .where(eq(babyShowerGiftPackages.eventId, input.eventId));
+      const withdrawals = await db
+        .select()
+        .from(babyShowerWithdrawals)
+        .where(
+          and(
+            eq(babyShowerWithdrawals.eventId, input.eventId),
+            sql`${babyShowerWithdrawals.status} <> 'cancelled'`
+          )
+        );
 
-      // Opcional: limpar compras? NÃO - manter histórico
-      // Se quiser arquivar compras, pode criar campo `isArchived` ou mover para tabela histórica
+      const packageById = new Map(packages.map(pkg => [pkg.id, pkg]));
+      const soldCountByPackage = new Map<number, number>();
+      let totalReceivedDiapers = 0;
+      let totalPaid = 0;
 
-      return { success: true, message: "Evento resetado com sucesso" };
+      for (const purchase of paidPurchases) {
+        const pkg = packageById.get(purchase.packageId);
+        totalPaid += Number(purchase.amountPaid || 0);
+        totalReceivedDiapers += Number(pkg?.quantityRepresented || 1);
+        soldCountByPackage.set(
+          purchase.packageId,
+          (soldCountByPackage.get(purchase.packageId) || 0) + 1
+        );
+      }
+
+      const totalWithdrawnDiapers = withdrawals
+        .filter(item => item.withdrawalType === "diapers")
+        .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+
+      await db
+        .update(babyShowerEvents)
+        .set({
+          walletBalance: totalPaid.toFixed(2),
+          totalGuests: paidPurchases.length,
+          totalDiapersCount: totalReceivedDiapers,
+          availableDiapersCount: Math.max(
+            0,
+            totalReceivedDiapers - totalWithdrawnDiapers
+          ),
+        })
+        .where(eq(babyShowerEvents.id, input.eventId));
+
+      for (const pkg of packages) {
+        await db
+          .update(babyShowerGiftPackages)
+          .set({ soldCount: soldCountByPackage.get(pkg.id) || 0 })
+          .where(eq(babyShowerGiftPackages.id, pkg.id));
+      }
+
+      return {
+        success: true,
+        message: "Totais recalculados a partir das compras pagas e retiradas",
+      };
     }),
 
   // ============== LIMPEZA DE HISTÓRICO DE COMPRAS ==============
@@ -656,12 +968,15 @@ export const babyShowerRouter = router({
    * Use para trigger manual do worker automático
    */
   cleanupPendingPurchases: protectedProcedure
-    .input(z.object({
-      dryRun: z.boolean().optional().default(false), // Se true, só mostra quantos seriam deletados
-    }))
+    .input(
+      z.object({
+        dryRun: z.boolean().optional().default(false), // Se true, só mostra quantos seriam deletados
+      })
+    )
     .mutation(async ({ input }) => {
       if (input.dryRun) {
-        const count = await ShoppingCartCleanupService.countPendingOlderThan24h();
+        const count =
+          await ShoppingCartCleanupService.countPendingOlderThan24h();
         return { success: true, dryRun: true, wouldDelete: count };
       }
 
@@ -674,15 +989,19 @@ export const babyShowerRouter = router({
    * @param olderThanDays - Remove compras mais antigas que X dias (padrão: 365 dias)
    */
   cleanupOldPurchases: protectedProcedure
-    .input(z.object({
-      olderThanDays: z.number().int().positive().optional().default(365),
-      dryRun: z.boolean().optional().default(false),
-    }))
+    .input(
+      z.object({
+        olderThanDays: z.number().int().positive().optional().default(365),
+        dryRun: z.boolean().optional().default(false),
+      })
+    )
     .mutation(async ({ input }) => {
       if (input.dryRun) {
         const db = await getDb();
         if (!db) throw new Error("Database not available");
-        const cutoffDate = new Date(Date.now() - input.olderThanDays * 24 * 60 * 60 * 1000);
+        const cutoffDate = new Date(
+          Date.now() - input.olderThanDays * 24 * 60 * 60 * 1000
+        );
         const result = await db
           .select({ count: sql<number>`COUNT(*)` })
           .from(babyShowerPurchases)
@@ -691,7 +1010,9 @@ export const babyShowerRouter = router({
         return { success: true, dryRun: true, wouldDelete: count };
       }
 
-      const result = await ShoppingCartCleanupService.cleanupOldPurchases(input.olderThanDays);
+      const result = await ShoppingCartCleanupService.cleanupOldPurchases(
+        input.olderThanDays
+      );
       return { success: true, deleted: result.deleted };
     }),
 
@@ -699,14 +1020,15 @@ export const babyShowerRouter = router({
    * Admin: Deleta uma compra específica por ID
    */
   deletePurchase: protectedProcedure
-    .input(z.object({
-      purchaseId: z.number().int().positive(),
-    }))
+    .input(
+      z.object({
+        purchaseId: z.number().int().positive(),
+      })
+    )
     .mutation(async ({ input }) => {
       await ShoppingCartCleanupService.deletePurchase(input.purchaseId);
       return { success: true };
     }),
-
 });
 // Force rebuild 1772749799
 // Build: 1772751251
