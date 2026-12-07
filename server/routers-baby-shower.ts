@@ -621,13 +621,19 @@ export const babyShowerRouter = router({
           })
           .where(eq(babyShowerGiftPackages.id, purchase.packageId));
 
+        const quantityRepresented =
+          pkg?.giftType === "diapers" ? Number(pkg.quantityRepresented || 1) : 0;
         await db
           .update(babyShowerEvents)
           .set({
             walletBalance: sql`${babyShowerEvents.walletBalance} + ${purchase.amountPaid}`,
             totalGuests: sql`${babyShowerEvents.totalGuests} + 1`,
-            totalDiapersCount: sql`${babyShowerEvents.totalDiapersCount} + ${pkg?.quantityRepresented || 1}`,
-            availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} + ${pkg?.quantityRepresented || 1}`,
+            ...(pkg?.giftType === "diapers"
+              ? {
+                  totalDiapersCount: sql`${babyShowerEvents.totalDiapersCount} + ${quantityRepresented}`,
+                  availableDiapersCount: sql`${babyShowerEvents.availableDiapersCount} + ${quantityRepresented}`,
+                }
+              : {}),
           })
           .where(eq(babyShowerEvents.id, purchase.eventId));
 
@@ -916,7 +922,9 @@ export const babyShowerRouter = router({
       for (const purchase of paidPurchases) {
         const pkg = packageById.get(purchase.packageId);
         totalPaid += Number(purchase.amountPaid || 0);
-        totalReceivedDiapers += Number(pkg?.quantityRepresented || 1);
+        if (pkg?.giftType === "diapers") {
+          totalReceivedDiapers += Number(pkg.quantityRepresented || 1);
+        }
         soldCountByPackage.set(
           purchase.packageId,
           (soldCountByPackage.get(purchase.packageId) || 0) + 1
