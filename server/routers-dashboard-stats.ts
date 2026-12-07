@@ -510,11 +510,31 @@ export const dashboardStatsRouter = router({
       // usa Este mes vs Mes anterior, explicitamente identificado na interface.
       const rangePeriod =
         rawPeriod === "todos" || rawPeriod === "all" ? "mes" : rawPeriod;
-      const { startDate: currentStart, endDate: currentEnd } = getDateRangeFromPeriod(
+      const range = getDateRangeFromPeriod(
         rangePeriod,
         input?.startDate,
         input?.endDate
       );
+      const currentStart = range.startDate;
+      let currentEnd = range.endDate;
+
+      // Períodos em andamento comparam somente o que já aconteceu.
+      // Ex.: Esta semana 06-07 vs 06-07 do mês passado, não semana inteira.
+      const nowForCutoff = new Date();
+      const endOfTodayUTC = new Date(
+        Date.UTC(
+          nowForCutoff.getUTCFullYear(),
+          nowForCutoff.getUTCMonth(),
+          nowForCutoff.getUTCDate(),
+          23,
+          59,
+          59,
+          999
+        )
+      );
+      if (currentEnd.getTime() > endOfTodayUTC.getTime()) {
+        currentEnd = endOfTodayUTC;
+      }
 
       // Compara o mesmo período no mês anterior, ou no ano anterior para análise anual.
       const requestedComparisonMode =
