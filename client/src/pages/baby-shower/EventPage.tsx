@@ -103,8 +103,8 @@ export default function EventPage() {
       return;
     }
     if (!selectedPackage) return;
-    if (!whatsappNumber) {
-      toast.error("Este evento ainda não tem telefone da mãe para receber mensagens");
+    if (!whatsappDigits(pharmacyWhatsAppNumber)) {
+      toast.error("Número da farmácia não configurado");
       return;
     }
 
@@ -125,14 +125,16 @@ export default function EventPage() {
             const confirmUrl = `${window.location.origin}/api/confirm-payment/${data.confirmationToken}`;
             setConfirmationLink(confirmUrl);
           }
-          // Abrir WhatsApp da mãe/família (não da farmácia)
+          // Primeiro contato vai à farmácia; após confirmação, o servidor avisa a mãe/família.
           const eventName = event?.eventName || "Chá de Bebê";
           const babyName = event?.babyName;
           const targetName = babyName || eventName;
           const messageText = `Olá! Gostaria de presentear com ${selectedPackage.packageName}${selectedPackage.description ? ` (Contém: ${selectedPackage.description})` : ""} da lista de chá de fraldas do ${targetName}.${guestMessage.trim() ? `\n\nMensagem para os pais:\n${guestMessage.trim()}` : ""}`;
-          const whatsappUrl = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(messageText)}`;
+          const whatsappUrl = `https://wa.me/${whatsappDigits(pharmacyWhatsAppNumber)}?text=${encodeURIComponent(messageText)}`;
           window.open(whatsappUrl, "_blank");
-          toast.success("Pedido enviado! Complete a compra no WhatsApp.");
+          toast.success(
+            "Pedido enviado à farmácia! Após confirmação, a mãe será avisada."
+          );
         },
         onError: err => {
           toast.error("Erro: " + err.message);
