@@ -1,481 +1,457 @@
+import { buildReportKpis } from "@/components/reports/reports-kpis";
+import { buildReportSections } from "@/components/reports/reports-sections";
+import { ReportFilters } from "@/components/reports/ReportFilters";
+import { ReportsHeader } from "@/components/reports/ReportsHeader";
+import {
+  KpiCard,
+  type BreakdownItem,
+  type KpiCardData,
+} from "@/components/reports/ReportComponents";
+import {
+  AgentsView,
+  ConversationsView,
+  EmployeesView,
+  HourlyView,
+  ReportTemplates,
+  type AgentRow,
+  type EmployeeRow,
+  type HourlyPoint,
+} from "@/components/reports/ReportViews";
 import FarmaDashboardLayout from "@/components/FarmaDashboardLayout";
 import {
-  Card, CardContent, CardDescription, CardHeader, CardTitle,
-} from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from "@/components/ui/select";
+  exportReportCsv,
+  exportReportPdf,
+  reportTitles,
+  type ReportPayload,
+  type ReportSection,
+  type ReportType,
+} from "@/lib/reports-export";
 import { trpc } from "@/lib/trpc";
-import {
-  Download, FileText, Table as TableIcon, TrendingUp,
-  Users, MessageSquare, Clock, CheckCircle, BarChart3,
-} from "lucide-react";
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
-const periodMap: Record<string, string> = {
-  today: "hoje", week: "semana", month: "mes", year: "ano", all: "todos",
+type ReportPeriod = "today" | "week" | "month" | "year" | "all";
+type UnknownRow = Record<string, unknown>;
+
+const periodMap: Record<ReportPeriod, string> = {
+  today: "hoje",
+  week: "semana",
+  month: "mes",
+  year: "ano",
+  all: "todos",
 };
 
+const periodLabels: Record<ReportPeriod, string> = {
+  today: "Hoje",
+  week: "Esta semana",
+  month: "Este mês",
+  year: "Este ano",
+  all: "Todo o período",
+};
+
+const reportDescriptions: Record<ReportType, string> = {
+  conversations: "Volume, canais, status, mensagens e tempo médio",
+  agents: "Produtividade, qualidade e desempenho por atendente",
+  hourly: "Distribuição de contatos nas 24 horas do dia",
+  employees: "Equipe, perfis, vínculo, departamentos e cargos",
+};
+
+const channelLabels: Record<string, string> = {
+  whatsapp: "WhatsApp",
+  instagram: "Instagram",
+  telegram: "Telegram",
+  email: "E-mail",
+  web: "Site",
+};
+
+const statusLabels: Record<string, string> = {
+  open: "Aberto",
+  opened: "Aberto",
+  assigned: "Em atendimento",
+  in_progress: "Em atendimento",
+  pending: "Pendente",
+  closed: "Encerrado",
+  resolved: "Resolvido",
+};
+
+const roleLabels: Record<string, string> = {
+  admin: "Administrador",
+  user: "Atendente",
+};
+
+const employeeStatusLabels: Record<string, string> = {
+  active: "Ativo",
+  inactive: "Inativo",
+  inactive_physical: "Afastado",
+  on_leave: "Afastado",
+  leave: "Afastado",
+  blocked: "Bloqueado",
+  suspended: "Suspenso",
+  terminated: "Desligado",
+};
+
+const chartColors = [
+  "#1d4ed8",
+  "#0d9488",
+  "#7c3aed",
+  "#ea580c",
+  "#0284c7",
+  "#16a34a",
+];
+
+function asNumber(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function asText(value: unknown, fallback = "—"): string {
+  const text = value == null ? "" : String(value).trim();
+  return text || fallback;
+}
+
+function asRows(value: unknown): UnknownRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (row): row is UnknownRow => typeof row === "object" && row !== null
+  );
+}
+
+function percent(part: number, total: number): number {
+  return total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
+}
+
+function formatHour(hour: number): string {
+  return `${String(hour).padStart(2, "0")}:00`;
+}
+
+function normalizeBreakdown(
+  raw: unknown,
+  key: string,
+  labels: Record<string, string> = {}
+): BreakdownItem[] {
+  const total = asRows(raw).reduce((sum, row) => {
+    return sum + asNumber(row.count ?? row.value ?? row.total ?? 0);
+  }, 0);
+
+  return asRows(raw)
+    .map((row, index) => {
+      const rawLabel = asText(
+        row[key] ?? row.name ?? row.label ?? row.type,
+        "Não informado"
+      );
+      const value = asNumber(row.count ?? row.value ?? row.total ?? 0);
+      return {
+        label: labels[rawLabel] ?? rawLabel,
+        value,
+        share: percent(value, total),
+        color: chartColors[index % chartColors.length],
+      };
+    })
+    .sort((a, b) => b.value - a.value);
+}
+
+function normalizeHourly(raw: unknown): HourlyPoint[] {
+  const counts = Array.from({ length: 24 }, () => 0);
+  const source = Array.isArray(raw) ? raw : [];
+
+  if (source.length === 24 && source.every(item => typeof item === "number")) {
+    source.forEach((value, hour) => {
+      counts[hour] = asNumber(value);
+    });
+  } else {
+    source.forEach((item, index) => {
+      if (typeof item === "number") {
+        if (index < 24) counts[index] += asNumber(item);
+        return;
+      }
+      const row = asRows([item])[0];
+      if (!row) return;
+      const hour = asNumber(row.hour ?? row.time ?? row.hora ?? index);
+      const count = asNumber(row.count ?? row.value ?? row.chats ?? 0);
+      if (hour >= 0 && hour < 24) counts[hour] += count;
+    });
+  }
+
+  return counts.map((count, hour) => ({
+    hour,
+    count,
+    label: formatHour(hour),
+  }));
+}
+
 export default function Reports() {
-  const [reportType, setReportType] = useState("conversations");
-  const [period, setPeriod] = useState("month");
+  const [reportType, setReportType] = useState<ReportType>("conversations");
+  const [period, setPeriod] = useState<ReportPeriod>("month");
+  const [exportingPdf, setExportingPdf] = useState(false);
   const statsPeriod = periodMap[period] || "mes";
 
-  // ── Real data from existing routers ──
-  const { data: stats } = (trpc as any).dashboardStats.getStats.useQuery({ period: statsPeriod });
-  const { data: channelData = [] } = (trpc as any).dashboardStats.getConversationsByChannel.useQuery({ period: statsPeriod });
-  const { data: statusData = [] } = (trpc as any).dashboardStats.getConversationsByStatus.useQuery({ period: statsPeriod });
-  const { data: agentStats = [] } = (trpc as any).dashboardStats.getAgentStats.useQuery({ period: statsPeriod });
-  const { data: hourlyData = [] } = (trpc as any).dashboardStats.getContactsByHour.useQuery({ period: statsPeriod });
-  const { data: employeesResult } = (trpc as any).employees.list.useQuery();
+  const statsQuery = trpc.dashboardStats.getStats.useQuery({
+    period: statsPeriod,
+  });
+  const channelQuery = trpc.dashboardStats.getConversationsByChannel.useQuery({
+    period: statsPeriod,
+  });
+  const statusQuery = trpc.dashboardStats.getConversationsByStatus.useQuery({
+    period: statsPeriod,
+  });
+  const agentQuery = trpc.dashboardStats.getAgentStats.useQuery({
+    period: statsPeriod,
+  });
+  const hourlyQuery = trpc.dashboardStats.getContactsByHour.useQuery({
+    period: statsPeriod,
+  });
+  const employeesQuery = trpc.employees.list.useQuery({ pageSize: 100 });
 
-  // Safe extraction — employees.list returns { employees: [...], pagination }
-  const employees: unknown[] = Array.isArray(employeesResult?.employees)
-    ? employeesResult.employees : [];
+  const stats = statsQuery.data;
+  const employees = employeesQuery.data?.employees ?? [];
 
-  // ── Computed stats ──
-  const totalConversations = stats?.totalConversations ?? 0;
-  const uniqueCustomers = stats?.uniqueCustomers ?? 0;
-  const messagesSent = stats?.messagesSent ?? 0;
-  const messagesReceived = stats?.messagesReceived ?? 0;
+  const totalConversations = asNumber(stats?.totalConversations);
+  const uniqueCustomers = asNumber(stats?.uniqueCustomers);
+  const messagesSent = asNumber(stats?.messagesSent);
+  const messagesReceived = asNumber(stats?.messagesReceived);
   const avgHandlingTime = stats?.avgHandlingTime ?? "00:00:00";
-  const activeEmployees = employees.filter((e: unknown) => e.status === "active").length;
+  const activeEmployees = employees.filter(
+    emp => emp.status === "active"
+  ).length;
 
-  // ── CSV generation ──
-  const generateCSV = () => {
-    let csvContent = "";
-    let filename = "";
-    const today = new Date().toISOString().split("T")[0];
-    const suffix = period || "all";
+  const channelRows = useMemo(
+    () => normalizeBreakdown(channelQuery.data ?? [], "channel", channelLabels),
+    [channelQuery.data]
+  );
+  const statusRows = useMemo(
+    () => normalizeBreakdown(statusQuery.data ?? [], "status", statusLabels),
+    [statusQuery.data]
+  );
 
-    if (reportType === "conversations") {
-      filename = `relatorio_conversas_${suffix}_${today}.csv`;
-      csvContent = "Métrica,Valor\n";
-      csvContent += `"Total de Conversas","${totalConversations}"\n`;
-      csvContent += `"Clientes Únicos","${uniqueCustomers}"\n`;
-      csvContent += `"Mensagens Enviadas","${messagesSent}"\n`;
-      csvContent += `"Mensagens Recebidas","${messagesReceived}"\n`;
-      csvContent += `"Tempo Médio Atendimento","${avgHandlingTime}"\n`;
-      csvContent += "\nPor Canal\nCanal,Quantidade\n";
-      channelData.forEach((ch: unknown) => {
-        csvContent += `"${ch.name || ch.channel || "N/A"}","${ch.value ?? ch.count ?? 0}"\n`;
-      });
-      csvContent += "\nPor Status\nStatus,Quantidade\n";
-      statusData.forEach((st: unknown) => {
-        csvContent += `"${st.name || st.status || "N/A"}","${st.value ?? st.count ?? 0}"\n`;
-      });
-    } else if (reportType === "agents") {
-      filename = `relatorio_agentes_${suffix}_${today}.csv`;
-      csvContent = "Agente,Conversas,Msgs Enviadas,Msgs Recebidas,Dias Ativos,Tempo Médio\n";
-      agentStats.forEach((agent: unknown) => {
-        csvContent += `"${agent.agentName || agent.name || "N/A"}","${agent.totalConversations || 0}","${agent.messagesSent || 0}","${agent.messagesReceived || 0}","${agent.daysActive || 0}","${agent.avgHandlingTime || "N/A"}"\n`;
-      });
-    } else if (reportType === "hourly") {
-      filename = `relatorio_horario_${suffix}_${today}.csv`;
-      csvContent = "Hora,Contatos\n";
-      hourlyData.forEach((h: unknown) => {
-        csvContent += `"${h.hour ?? h.time ?? "N/A"}h","${h.count ?? h.value ?? 0}"\n`;
-      });
-    } else if (reportType === "employees") {
-      filename = `relatorio_funcionarios_${suffix}_${today}.csv`;
-      csvContent = "Nome,Email,Role,Status,Departamento,Cargo\n";
-      employees.forEach((emp: unknown) => {
-        csvContent += `"${emp.displayName || emp.username || ""}","${emp.email || ""}","${emp.role || ""}","${emp.status || ""}","${emp.department || ""}","${emp.position || ""}"\n`;
-      });
+  const agentRows = useMemo<AgentRow[]>(() => {
+    return asRows((agentQuery.data ?? []) as unknown[]).map((agent, index) => {
+      const name = asText(agent.agentName ?? agent.name, `Agente ${index + 1}`);
+      const total = asNumber(agent.totalConversations);
+      const daysActive = asNumber(agent.daysActive);
+      return {
+        id: asText(agent.agentId ?? agent.id, String(index)),
+        name,
+        totalConversations: total,
+        messagesSent: asNumber(agent.messagesSent),
+        messagesReceived: asNumber(agent.messagesReceived),
+        daysActive,
+        avgPerDay: asNumber(agent.avgPerDay),
+        avgTime: asText(agent.tma ?? agent.avgHandlingTime, "00:00:00"),
+        sla: agent.sla == null ? null : asNumber(agent.sla),
+      };
+    });
+  }, [agentQuery.data]);
+
+  const hourlyRows = useMemo(
+    () => normalizeHourly(hourlyQuery.data ?? []),
+    [hourlyQuery.data]
+  );
+
+  const employeeRows = useMemo<EmployeeRow[]>(() => {
+    return employees.map((emp, index) => {
+      const name = asText(
+        emp.displayName ?? emp.username,
+        `Funcionário ${index + 1}`
+      );
+      return {
+        id: String(emp.userId ?? index),
+        name,
+        username: asText(emp.username),
+        email: asText(emp.email),
+        role: roleLabels[emp.role] ?? asText(emp.role, "Atendente"),
+        status: employeeStatusLabels[emp.status] ?? asText(emp.status, "Ativo"),
+        department: asText(emp.department),
+        position: asText(emp.position),
+      };
+    });
+  }, [employees]);
+
+  const totalContacts = hourlyRows.reduce((sum, hour) => sum + hour.count, 0);
+  const peakHour = hourlyRows.reduce(
+    (peak, hour) => (hour.count > peak.count ? hour : peak),
+    { hour: 0, count: 0, label: "00:00" }
+  );
+  const hoursWithContacts = hourlyRows.filter(hour => hour.count > 0).length;
+
+  const kpis = useMemo<KpiCardData[]>(
+    () =>
+      buildReportKpis({
+        reportType,
+        agentRows,
+        employees,
+        activeEmployees,
+        peakHour,
+        totalContacts,
+        hoursWithContacts,
+        totalConversations,
+        uniqueCustomers,
+        messagesSent,
+        avgHandlingTime,
+      }),
+    [
+      reportType,
+      agentRows,
+      employees,
+      activeEmployees,
+      peakHour,
+      totalContacts,
+      hoursWithContacts,
+      totalConversations,
+      uniqueCustomers,
+      messagesSent,
+      avgHandlingTime,
+    ]
+  );
+
+  function reportSections(type: ReportType): ReportSection[] {
+    return buildReportSections(type, {
+      totalConversations,
+      uniqueCustomers,
+      messagesSent,
+      messagesReceived,
+      avgHandlingTime,
+      sla: stats?.sla == null ? null : asNumber(stats.sla),
+      channelRows,
+      statusRows,
+      agentRows,
+      hourlyRows,
+      totalContacts,
+      employeeRows,
+    });
+  }
+
+  function makePayload(type: ReportType): ReportPayload {
+    return {
+      type,
+      title: reportTitles[type],
+      subtitle: `${reportDescriptions[type]} • Gerado por Farma Francis`,
+      periodLabel:
+        type === "employees" ? "Cadastro atual" : periodLabels[period],
+      kpis: kpisFor(type),
+      sections: reportSections(type),
+      generatedAt: new Date(),
+    };
+  }
+
+  function kpisFor(type: ReportType): ReportPayload["kpis"] {
+    return buildReportKpis({
+      reportType: type,
+      agentRows,
+      employees,
+      activeEmployees,
+      peakHour,
+      totalContacts,
+      hoursWithContacts,
+      totalConversations,
+      uniqueCustomers,
+      messagesSent,
+      avgHandlingTime,
+    }).map(({ label, value, hint }) => ({ label, value, hint }));
+  }
+
+  function generateCSV(type: ReportType = reportType) {
+    try {
+      exportReportCsv(makePayload(type));
+      toast.success("Relatório CSV exportado com sucesso");
+    } catch (error) {
+      console.error(error);
+      toast.error("Não foi possível gerar o CSV");
     }
+  }
 
-    if (!csvContent) { toast.error("Nenhum dado para exportar"); return; }
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.setAttribute("href", URL.createObjectURL(blob));
-    link.setAttribute("download", filename);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success("Relatório CSV exportado com sucesso!");
-  };
-
-  const generatePDF = () => {
-    toast.info("Exportação em PDF será implementada em breve. Use CSV por enquanto.");
-  };
-
-  // ── Stat cards ──
-  const statCards = useMemo(() => {
-    if (reportType === "conversations") {
-      return [
-        { label: "Total Conversas", value: totalConversations, icon: MessageSquare, color: "bg-blue-100 text-blue-600" },
-        { label: "Clientes Únicos", value: uniqueCustomers, icon: Users, color: "bg-green-100 text-green-600" },
-        { label: "Msgs Enviadas", value: messagesSent, icon: TrendingUp, color: "bg-purple-100 text-purple-600" },
-        { label: "Tempo Médio", value: avgHandlingTime, icon: Clock, color: "bg-orange-100 text-orange-600" },
-      ];
-    } else if (reportType === "agents") {
-      const tc = agentStats.reduce((a: number, x: unknown) => a + (x.totalConversations || 0), 0);
-      const tm = agentStats.reduce((a: number, x: unknown) => a + (x.messagesSent || 0), 0);
-      return [
-        { label: "Agentes Ativos", value: agentStats.length, icon: Users, color: "bg-blue-100 text-blue-600" },
-        { label: "Total Conversas", value: tc, icon: MessageSquare, color: "bg-green-100 text-green-600" },
-        { label: "Msgs Enviadas", value: tm, icon: TrendingUp, color: "bg-purple-100 text-purple-600" },
-        { label: "Tempo Médio", value: avgHandlingTime, icon: Clock, color: "bg-orange-100 text-orange-600" },
-      ];
-    } else if (reportType === "hourly") {
-      const peak = hourlyData.length > 0
-        ? hourlyData.reduce((m: unknown, h: unknown) => (h.count ?? h.value ?? 0) > (m.count ?? m.value ?? 0) ? h : m)
-        : null;
-      return [
-        { label: "Horário de Pico", value: peak ? `${peak.hour ?? peak.time ?? "?"}h` : "—", icon: Clock, color: "bg-blue-100 text-blue-600" },
-        { label: "Total Contatos", value: hourlyData.reduce((a: number, h: unknown) => a + (h.count ?? h.value ?? 0), 0), icon: MessageSquare, color: "bg-green-100 text-green-600" },
-        { label: "Horas Mapeadas", value: hourlyData.length, icon: BarChart3, color: "bg-purple-100 text-purple-600" },
-        { label: "Agentes Ativos", value: activeEmployees, icon: Users, color: "bg-orange-100 text-orange-600" },
-      ];
-    } else if (reportType === "employees") {
-      const admins = employees.filter((e: unknown) => e.role === "admin").length;
-      return [
-        { label: "Total Funcionários", value: employees.length, icon: Users, color: "bg-blue-100 text-blue-600" },
-        { label: "Ativos", value: activeEmployees, icon: CheckCircle, color: "bg-green-100 text-green-600" },
-        { label: "Administradores", value: admins, icon: TrendingUp, color: "bg-purple-100 text-purple-600" },
-        { label: "Conversas (período)", value: totalConversations, icon: MessageSquare, color: "bg-orange-100 text-orange-600" },
-      ];
+  async function generatePDF(type: ReportType = reportType) {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      await exportReportPdf(makePayload(type));
+      toast.success("Relatório PDF exportado com sucesso");
+    } catch (error) {
+      console.error(error);
+      toast.error("Não foi possível gerar o PDF");
+    } finally {
+      setExportingPdf(false);
     }
-    return [];
-  }, [reportType, stats, agentStats, hourlyData, employees]);
+  }
+
+  async function refresh() {
+    await Promise.allSettled([
+      statsQuery.refetch(),
+      channelQuery.refetch(),
+      statusQuery.refetch(),
+      agentQuery.refetch(),
+      hourlyQuery.refetch(),
+      employeesQuery.refetch(),
+    ]);
+  }
+
+  const isLoading =
+    statsQuery.isLoading ||
+    channelQuery.isLoading ||
+    statusQuery.isLoading ||
+    agentQuery.isLoading ||
+    hourlyQuery.isLoading ||
+    employeesQuery.isLoading;
 
   return (
     <FarmaDashboardLayout>
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Relatórios</h1>
-          <p className="text-gray-500 mt-1">Gere e exporte relatórios personalizados</p>
-        </div>
+      <div className="mx-auto w-full max-w-[1500px] space-y-6 pb-8">
+        <ReportsHeader
+          exportingPdf={exportingPdf}
+          onRefresh={refresh}
+          onCsv={() => generateCSV()}
+          onPdf={() => generatePDF()}
+        />
 
-        {/* Config */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Configurar Relatório</CardTitle>
-            <CardDescription>Selecione o tipo de relatório e o período desejado</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="space-y-2">
-                <Label>Tipo de Relatório</Label>
-                <Select value={reportType} onValueChange={setReportType}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="conversations">Conversas & Canais</SelectItem>
-                    <SelectItem value="agents">Desempenho Agentes</SelectItem>
-                    <SelectItem value="hourly">Contatos por Hora</SelectItem>
-                    <SelectItem value="employees">Funcionários</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label>Período</Label>
-                <Select value={period} onValueChange={setPeriod}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="today">Hoje</SelectItem>
-                    <SelectItem value="week">Esta Semana</SelectItem>
-                    <SelectItem value="month">Este Mês</SelectItem>
-                    <SelectItem value="year">Este Ano</SelectItem>
-                    <SelectItem value="all">Todos</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label>Ações</Label>
-                <div className="flex gap-2">
-                  <Button onClick={generateCSV} className="flex-1">
-                    <Download className="w-4 h-4 mr-2" /> CSV
-                  </Button>
-                  <Button onClick={generatePDF} variant="outline" className="flex-1">
-                    <FileText className="w-4 h-4 mr-2" /> PDF
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+        <ReportFilters
+          reportType={reportType}
+          period={period}
+          description={reportDescriptions[reportType]}
+          onTypeChange={setReportType}
+          onPeriodChange={setPeriod}
+        />
 
-        {/* Stat Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          {statCards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Card key={card.label}>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-gray-600">{card.label}</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center justify-between">
-                    <div className="text-2xl font-bold">{card.value}</div>
-                    <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${card.color}`}>
-                      <Icon className="w-5 h-5" />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
-
-        {/* Conversas: Canal + Status */}
-        {reportType === "conversations" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <Card>
-              <CardHeader><CardTitle>Conversas por Canal</CardTitle></CardHeader>
-              <CardContent>
-                {channelData.length === 0 ? (
-                  <p className="text-sm text-gray-500">Nenhum dado no período</p>
-                ) : (
-                  <div className="space-y-3">
-                    {channelData.map((ch: unknown, i: number) => (
-                      <div key={i} className="flex items-center justify-between">
-                        <span className="text-sm">{ch.name || ch.channel || "N/A"}</span>
-                        <span className="text-sm font-semibold">{ch.value ?? ch.count ?? 0}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader><CardTitle>Conversas por Status</CardTitle></CardHeader>
-              <CardContent>
-                {statusData.length === 0 ? (
-                  <p className="text-sm text-gray-500">Nenhum dado no período</p>
-                ) : (
-                  <div className="space-y-3">
-                    {statusData.map((st: unknown, i: number) => (
-                      <div key={i} className="flex items-center justify-between">
-                        <span className="text-sm">{st.name || st.status || "N/A"}</span>
-                        <span className="text-sm font-semibold">{st.value ?? st.count ?? 0}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+        {isLoading ? (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+            {[0, 1, 2, 3].map(item => (
+              <div
+                key={item}
+                className="h-32 animate-pulse rounded-xl bg-slate-100"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {kpis.map(card => (
+              <KpiCard key={card.label} card={card} />
+            ))}
           </div>
         )}
 
-        {/* Agentes */}
-        {reportType === "agents" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Desempenho por Agente</CardTitle>
-              <CardDescription>Métricas de cada agente no período selecionado</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {agentStats.length === 0 ? (
-                <p className="text-sm text-gray-500">Nenhum dado no período</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b text-left text-gray-600">
-                        <th className="pb-2 pr-4">Agente</th>
-                        <th className="pb-2 pr-4">Conversas</th>
-                        <th className="pb-2 pr-4">Msgs Enviadas</th>
-                        <th className="pb-2 pr-4">Msgs Recebidas</th>
-                        <th className="pb-2 pr-4">Dias Ativos</th>
-                        <th className="pb-2">Tempo Médio</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {agentStats.map((agent: unknown, i: number) => (
-                        <tr key={i} className="border-b last:border-0">
-                          <td className="py-2 pr-4 font-medium">{agent.agentName || agent.name || "N/A"}</td>
-                          <td className="py-2 pr-4">{agent.totalConversations ?? 0}</td>
-                          <td className="py-2 pr-4">{agent.messagesSent ?? 0}</td>
-                          <td className="py-2 pr-4">{agent.messagesReceived ?? 0}</td>
-                          <td className="py-2 pr-4">{agent.daysActive ?? 0}</td>
-                          <td className="py-2">{agent.avgHandlingTime ?? "N/A"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+        {reportType === "conversations" && (
+          <ConversationsView
+            channelRows={channelRows}
+            statusRows={statusRows}
+          />
         )}
 
-        {/* Horário */}
+        {reportType === "agents" && <AgentsView rows={agentRows} />}
+
         {reportType === "hourly" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Contatos por Hora</CardTitle>
-              <CardDescription>Distribuição de contatos ao longo do dia</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {hourlyData.length === 0 ? (
-                <p className="text-sm text-gray-500">Nenhum dado no período</p>
-              ) : (
-                <div className="space-y-2">
-                  {hourlyData.map((h: unknown, i: number) => {
-                    const count = h.count ?? h.value ?? 0;
-                    const maxCount = Math.max(...hourlyData.map((x: unknown) => x.count ?? x.value ?? 0), 1);
-                    const pct = Math.round((count / maxCount) * 100);
-                    return (
-                      <div key={i} className="flex items-center gap-3">
-                        <span className="w-12 text-sm text-gray-600">{h.hour ?? h.time ?? "?"}h</span>
-                        <div className="flex-1 bg-gray-100 rounded-full h-6 overflow-hidden">
-                          <div className="bg-blue-500 h-full rounded-full transition-all" style={{ width: `${pct}%` }} />
-                        </div>
-                        <span className="w-10 text-sm font-semibold text-right">{count}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <HourlyView
+            hourlyRows={hourlyRows}
+            peakHour={peakHour}
+            totalContacts={totalContacts}
+          />
         )}
 
-        {/* Funcionários */}
-        {reportType === "employees" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Funcionários</CardTitle>
-              <CardDescription>Lista de funcionários cadastrados</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {employees.length === 0 ? (
-                <p className="text-sm text-gray-500">Nenhum funcionário cadastrado</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b text-left text-gray-600">
-                        <th className="pb-2 pr-4">Nome</th>
-                        <th className="pb-2 pr-4">Email</th>
-                        <th className="pb-2 pr-4">Role</th>
-                        <th className="pb-2 pr-4">Status</th>
-                        <th className="pb-2 pr-4">Departamento</th>
-                        <th className="pb-2">Cargo</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {employees.map((emp: unknown) => (
-                        <tr key={emp.userId} className="border-b last:border-0">
-                          <td className="py-2 pr-4 font-medium">{emp.displayName || emp.username || "—"}</td>
-                          <td className="py-2 pr-4">{emp.email || "—"}</td>
-                          <td className="py-2 pr-4">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${emp.role === "admin" ? "bg-purple-100 text-purple-700" : "bg-gray-100 text-gray-700"}`}>
-                              {emp.role}
-                            </span>
-                          </td>
-                          <td className="py-2 pr-4">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${emp.status === "active" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                              {emp.status === "active" ? "Ativo" : emp.status}
-                            </span>
-                          </td>
-                          <td className="py-2 pr-4">{emp.department || "—"}</td>
-                          <td className="py-2">{emp.position || "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+        {reportType === "employees" && <EmployeesView rows={employeeRows} />}
 
-        {/* Quick Report Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-indigo-100 rounded-lg flex items-center justify-center">
-                  <TableIcon className="w-5 h-5 text-indigo-600" />
-                </div>
-                <div>
-                  <CardTitle>Relatório de Conversas</CardTitle>
-                  <CardDescription>Análise por canal, status e volume</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-gray-600 mb-4">
-                Inclui: total de conversas, canais (WhatsApp/Telegram), status, clientes únicos e tempo médio.
-              </p>
-              <Button variant="outline" className="w-full" onClick={() => { setReportType("conversations"); setTimeout(generateCSV, 100); }}>
-                Gerar Relatório
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-purple-100 rounded-lg flex items-center justify-center">
-                  <TrendingUp className="w-5 h-5 text-purple-600" />
-                </div>
-                <div>
-                  <CardTitle>Desempenho dos Agentes</CardTitle>
-                  <CardDescription>Produtividade e métricas por agente</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-gray-600 mb-4">
-                Inclui: conversas por agente, mensagens enviadas/recebidas, dias ativos e tempo médio.
-              </p>
-              <Button variant="outline" className="w-full" onClick={() => { setReportType("agents"); setTimeout(generateCSV, 100); }}>
-                Gerar Relatório
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
-                  <BarChart3 className="w-5 h-5 text-green-600" />
-                </div>
-                <div>
-                  <CardTitle>Contatos por Hora</CardTitle>
-                  <CardDescription>Distribuição horária de contatos</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-gray-600 mb-4">
-                Inclui: horário de pico, distribuição ao longo do dia e volume por hora.
-              </p>
-              <Button variant="outline" className="w-full" onClick={() => { setReportType("hourly"); setTimeout(generateCSV, 100); }}>
-                Gerar Relatório
-              </Button>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
-                  <FileText className="w-5 h-5 text-orange-600" />
-                </div>
-                <div>
-                  <CardTitle>Relatório de Funcionários</CardTitle>
-                  <CardDescription>Equipe e estrutura organizacional</CardDescription>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-gray-600 mb-4">
-                Inclui: nome, email, role, status, departamento e cargo de cada funcionário.
-              </p>
-              <Button variant="outline" className="w-full" onClick={() => { setReportType("employees"); setTimeout(generateCSV, 100); }}>
-                Gerar Relatório
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
+        <ReportTemplates
+          disabled={exportingPdf}
+          onSelect={setReportType}
+          onCsv={generateCSV}
+          onPdf={generatePDF}
+        />
       </div>
     </FarmaDashboardLayout>
   );
