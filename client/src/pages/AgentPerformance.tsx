@@ -50,6 +50,7 @@ interface AgentMetrics {
   avgResponseTime: number; // em minutos
   avgResolutionTime: number; // em horas
   satisfactionRate: number; // 0-100
+  satisfactionResponseCount?: number;
   activeTickets: number;
   responseCount?: number;
   agentMsgCount?: number;
@@ -84,6 +85,13 @@ function formatDuration(minutes: number | null | undefined): string {
 
 function hasResponseTime(agent: AgentMetrics): boolean {
   return (agent.responseCount ?? (agent.avgResponseTime > 0 ? 1 : 0)) > 0;
+}
+
+function hasSatisfaction(agent: AgentMetrics): boolean {
+  return (
+    (agent.satisfactionResponseCount ?? (agent.satisfactionRate > 0 ? 1 : 0)) >
+    0
+  );
 }
 
 function formatResponseTime(agent: AgentMetrics): string {
@@ -188,11 +196,28 @@ function AgentPerformanceContent() {
         : 0;
   const hasResponseSamples =
     totalResponseSamples > 0 || agents.some(agent => agent.avgResponseTime > 0);
+  const totalSatisfactionResponses = agents.reduce(
+    (sum, agent) => sum + (agent.satisfactionResponseCount || 0),
+    0
+  );
   const avgSatisfaction =
-    agents.length > 0
-      ? agents.reduce((sum, a) => sum + (a.satisfactionRate || 0), 0) /
-        agents.length
-      : 0;
+    totalSatisfactionResponses > 0
+      ? agents.reduce(
+          (sum, agent) =>
+            sum +
+            (agent.satisfactionRate || 0) *
+              (agent.satisfactionResponseCount || 0),
+          0
+        ) / totalSatisfactionResponses
+      : agents.length > 0
+        ? agents.reduce(
+            (sum, agent) => sum + (agent.satisfactionRate || 0),
+            0
+          ) / agents.length
+        : 0;
+  const hasSatisfactionSamples =
+    totalSatisfactionResponses > 0 ||
+    agents.some(agent => hasSatisfaction(agent));
 
   // Função de exportação
   const handleExport = async (format: "csv" | "pdf") => {
@@ -468,7 +493,13 @@ function AgentPerformanceContent() {
             <div>
               <p className="text-sm text-muted-foreground">Satisfação Média</p>
               <p className="text-2xl font-bold text-foreground mt-1">
-                {avgSatisfaction.toFixed(1)}%
+                {hasSatisfactionSamples
+                  ? `${avgSatisfaction.toFixed(1)}%`
+                  : "—"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {totalSatisfactionResponses || 0} avaliação
+                {(totalSatisfactionResponses || 0) === 1 ? "" : "es"}
               </p>
             </div>
             <ThumbsUp className="h-8 w-8 text-purple-500" />
@@ -621,9 +652,15 @@ function AgentPerformanceContent() {
                       </p>
                       <div className="flex items-center gap-2">
                         <p
-                          className={`text-lg font-semibold ${getPerformanceColor(agent.satisfactionRate || 0)}`}
+                          className={`text-lg font-semibold ${
+                            hasSatisfaction(agent)
+                              ? getPerformanceColor(agent.satisfactionRate || 0)
+                              : "text-muted-foreground"
+                          }`}
                         >
-                          {agent.satisfactionRate || 0}%
+                          {hasSatisfaction(agent)
+                            ? `${agent.satisfactionRate || 0}%`
+                            : "—"}
                         </p>
                       </div>
                     </div>
@@ -764,7 +801,9 @@ function AgentPerformanceContent() {
             <Card className="p-3">
               <p className="text-xs text-muted-foreground">Satisfação</p>
               <p className="text-lg font-semibold">
-                {detailsAgent ? `${detailsAgent.satisfactionRate || 0}%` : "—"}
+                {detailsAgent && hasSatisfaction(detailsAgent)
+                  ? `${detailsAgent.satisfactionRate || 0}%`
+                  : "—"}
               </p>
             </Card>
             <Card className="p-3">

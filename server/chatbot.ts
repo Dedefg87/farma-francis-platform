@@ -20,6 +20,12 @@ import {
 /**
  * Simple Chatbot Automation - Fixed Version
  */
+export function extractSurveyRating(value: unknown): number {
+  if (typeof value !== "string") return 0;
+  const match = value.trim().match(/^([1-5])(?:\D|$)/);
+  return match ? Number(match[1]) : 0;
+}
+
 export async function processIncomingMessage(message: unknown) {
   console.log("[CHATBOT] Text:", message.messageText?.substring(0, 50));
 
@@ -47,9 +53,8 @@ export async function processIncomingMessage(message: unknown) {
       return;
     }
 
-    // Survey response detection (1-5)
-    const ratingText = message.messageText?.trim();
-    const rating = parseInt(ratingText?.replace(/[^0-9]/g, "") || "0");
+    // Survey response detection (1-5), including responses such as "5️⃣".
+    const rating = extractSurveyRating(message.messageText);
     const isSurveyResponse = rating >= 1 && rating <= 5;
 
     if (isSurveyResponse) {
@@ -165,14 +170,17 @@ export async function closeConversation(
 /**
  * Handle survey response from customer (1-5 rating)
  */
-export async function handleSurveyResponse(message: unknown, customer: unknown) {
+export async function handleSurveyResponse(
+  message: unknown,
+  customer: unknown
+) {
   try {
     const db = await getDb();
     if (!db) return;
 
     // Parse rating from message
     const ratingText = message.messageText?.trim();
-    const rating = parseInt(ratingText?.replace(/[^0-9]/g, "") || "0");
+    const rating = extractSurveyRating(ratingText);
 
     if (rating < 1 || rating > 5) {
       return;
@@ -277,7 +285,7 @@ export async function processPendingMessages() {
           eq(receivedMessages.processed, 0),
           sql`(
             ${receivedMessages.messageType} = 'text'
-            AND TRIM(COALESCE(${receivedMessages.messageText}, '')) IN ('1','2','3','4','5')
+            AND TRIM(COALESCE(${receivedMessages.messageText}, '')) REGEXP '^[1-5]([^0-9]|$)'
           )`
         )
       )

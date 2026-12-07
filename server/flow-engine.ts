@@ -43,7 +43,7 @@ export async function processPendingMessages() {
         // Skip survey ratings (1-5) so chatbot can process them
         sql`NOT (
           ${receivedMessages.messageType} = 'text'
-          AND TRIM(COALESCE(${receivedMessages.messageText}, '')) IN ('1','2','3','4','5')
+          AND TRIM(COALESCE(${receivedMessages.messageText}, '')) REGEXP '^[1-5]([^0-9]|$)'
         )`
       )
     )
@@ -86,9 +86,10 @@ async function processMessage(message: unknown) {
       caption: message.caption,
       mediaUrl: message.mediaUrl,
       mimeType: message.mimeType,
-      createdAt: message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
+      createdAt: message.timestamp
+        ? new Date(message.timestamp * 1000)
+        : new Date(),
     });
-
   } catch (ingestErr) {
     console.error(`[Flow Engine] Failed to ingest message:`, ingestErr);
     // Continue anyway - will still mark as processed
@@ -126,7 +127,6 @@ async function processMessage(message: unknown) {
   }
 
   if (matchedVisualFlow) {
-
     try {
       await executeVisualFlow(message, matchedVisualFlow.id, customer);
       await markMessageAsProcessed(message.id, {
@@ -173,7 +173,6 @@ async function processMessage(message: unknown) {
       automationFlowId: matchedFlow.id,
     });
   } else {
-
     await markMessageAsProcessed(message.id, {
       customerId: customer.id,
     });
@@ -183,7 +182,10 @@ async function processMessage(message: unknown) {
 /**
  * Check if message matches visual flow trigger node
  */
-function matchesVisualFlowTrigger(message: unknown, triggerNode: unknown): boolean {
+function matchesVisualFlowTrigger(
+  message: unknown,
+  triggerNode: unknown
+): boolean {
   const config = triggerNode.data?.config || {};
   const triggerType = config.event || "message_received";
   const messageText = message.messageText?.toLowerCase() || "";
@@ -192,13 +194,11 @@ function matchesVisualFlowTrigger(message: unknown, triggerNode: unknown): boole
 
   // Check if this is a message_received trigger (all messages)
   if (triggerType === "message_received") {
-
     return true;
   }
 
   // If no trigger type, match all messages by default
   if (!triggerType) {
-
     return true;
   }
 
@@ -223,7 +223,10 @@ function matchesVisualFlowTrigger(message: unknown, triggerNode: unknown): boole
 /**
  * Evaluate trigger condition expression
  */
-function evaluateTriggerCondition(condition: string, message: unknown): boolean {
+function evaluateTriggerCondition(
+  condition: string,
+  message: unknown
+): boolean {
   const messageText = message.messageText?.toLowerCase() || "";
   const messageType = message.messageType || "text";
 
@@ -276,7 +279,11 @@ function matchesTrigger(message: unknown, flow: unknown): boolean {
 /**
  * Execute a simple automation flow (from automation_flows table)
  */
-async function executeSimpleFlow(message: unknown, flow: unknown, customer: unknown) {
+async function executeSimpleFlow(
+  message: unknown,
+  flow: unknown,
+  customer: unknown
+) {
   const response = flow.response || "Obrigado pela sua mensagem!";
 
   const processedResponse = replaceVariables(response, {
@@ -296,7 +303,6 @@ async function executeSimpleFlow(message: unknown, flow: unknown, customer: unkn
       message: processedResponse,
     });
   }
-
 }
 
 /**
@@ -431,127 +437,181 @@ export async function executeVisualFlow(
  */
 function inferNodeTypeFromLabel(label: string): string | null {
   if (!label) return null;
-  
+
   const labelLower = label.toLowerCase();
-  
+
   // Trigger/gatilho variations
-  if (labelLower.includes("gatilho") || labelLower.includes("trigger") || labelLower.includes("nova mensagem")) {
+  if (
+    labelLower.includes("gatilho") ||
+    labelLower.includes("trigger") ||
+    labelLower.includes("nova mensagem")
+  ) {
     return "trigger";
   }
-  
+
   // Condition variations
-  if (labelLower.includes("condiçao") || labelLower.includes("condicao") || labelLower.includes("if") || labelLower.includes("se")) {
+  if (
+    labelLower.includes("condiçao") ||
+    labelLower.includes("condicao") ||
+    labelLower.includes("if") ||
+    labelLower.includes("se")
+  ) {
     return "condition";
   }
-  
+
   // Filter variations
   if (labelLower.includes("filtro") || labelLower.includes("filter")) {
     return "filter";
   }
-  
+
   // Message variations
-  if (labelLower.includes("mensagem") || labelLower.includes("message") || labelLower.includes("responder") || labelLower.includes("enviar")) {
+  if (
+    labelLower.includes("mensagem") ||
+    labelLower.includes("message") ||
+    labelLower.includes("responder") ||
+    labelLower.includes("enviar")
+  ) {
     return "message";
   }
-  
+
   // Switch variations
-  if (labelLower.includes("switch") || labelLower.includes("casos") || labelLower.includes("cases")) {
+  if (
+    labelLower.includes("switch") ||
+    labelLower.includes("casos") ||
+    labelLower.includes("cases")
+  ) {
     return "switch";
   }
-  
+
   // Wait variations
-  if (labelLower.includes("esperar") || labelLower.includes("wait") || labelLower.includes("pausa")) {
+  if (
+    labelLower.includes("esperar") ||
+    labelLower.includes("wait") ||
+    labelLower.includes("pausa")
+  ) {
     return "wait";
   }
-  
+
   // Set variable variations
-  if (labelLower.includes("variavel") || labelLower.includes("set") || labelLower.includes("definir")) {
+  if (
+    labelLower.includes("variavel") ||
+    labelLower.includes("set") ||
+    labelLower.includes("definir")
+  ) {
     return "setVariable";
   }
-  
+
   // HTTP request variations
-  if (labelLower.includes("http") || labelLower.includes("api") || labelLower.includes("webhook")) {
+  if (
+    labelLower.includes("http") ||
+    labelLower.includes("api") ||
+    labelLower.includes("webhook")
+  ) {
     return "httpRequest";
   }
-  
+
   // Transfer human variations
-  if (labelLower.includes("transferir") || labelLower.includes("atendente") || labelLower.includes("human")) {
+  if (
+    labelLower.includes("transferir") ||
+    labelLower.includes("atendente") ||
+    labelLower.includes("human")
+  ) {
     return "transferHuman";
   }
-  
+
   // Create ticket variations
   if (labelLower.includes("ticket") || labelLower.includes("chamado")) {
     return "createTicket";
   }
-  
+
   // URA menu variations
-  if (labelLower.includes("ura") || labelLower.includes("menu") || labelLower.includes("opcoes")) {
+  if (
+    labelLower.includes("ura") ||
+    labelLower.includes("menu") ||
+    labelLower.includes("opcoes")
+  ) {
     return "uraMenu";
   }
-  
+
   // AI Assistant variations
-  if (labelLower.includes("ia") || labelLower.includes("ai") || labelLower.includes("assistente")) {
+  if (
+    labelLower.includes("ia") ||
+    labelLower.includes("ai") ||
+    labelLower.includes("assistente")
+  ) {
     return "aiAssistant";
   }
-  
+
   // Function variations
-  if (labelLower.includes("funcao") || labelLower.includes("function") || labelLower.includes("acao")) {
+  if (
+    labelLower.includes("funcao") ||
+    labelLower.includes("function") ||
+    labelLower.includes("acao")
+  ) {
     return "function";
   }
-  
+
   // Notify variations
-  if (labelLower.includes("notificar") || labelLower.includes("notify") || labelLower.includes("avisar")) {
+  if (
+    labelLower.includes("notificar") ||
+    labelLower.includes("notify") ||
+    labelLower.includes("avisar")
+  ) {
     return "notify";
   }
-  
+
   // Add tag variations
   if (labelLower.includes("tag") || labelLower.includes("etiqueta")) {
     return "add_tag";
   }
-  
+
   // Assign agent variations
-  if (labelLower.includes("atribuir") || labelLower.includes("assign") || labelLower.includes("agente")) {
+  if (
+    labelLower.includes("atribuir") ||
+    labelLower.includes("assign") ||
+    labelLower.includes("agente")
+  ) {
     return "assign_agent";
   }
-  
+
   // Create contact variations
   if (labelLower.includes("contato") || labelLower.includes("contact")) {
     return "create_contact";
   }
-  
+
   // Create task variations
   if (labelLower.includes("tarefa") || labelLower.includes("task")) {
     return "create_task";
   }
-  
+
   // Email variations
   if (labelLower.includes("email") || labelLower.includes("e-mail")) {
     return "email-send";
   }
-  
+
   // Business hours variations
   if (labelLower.includes("horario") || labelLower.includes("business")) {
     return "if-business-hours";
   }
-  
+
   // Welcome agent variations
   if (labelLower.includes("bem-vindo") || labelLower.includes("welcome")) {
     return "welcome-agent";
   }
-  
+
   // Pharmacy-specific variations
   if (labelLower.includes("receita") || labelLower.includes("prescription")) {
     return "check-prescription";
   }
-  
+
   if (labelLower.includes("pix") || labelLower.includes("pagamento")) {
     return "pix-confirmation";
   }
-  
+
   if (labelLower.includes("atendimento")) {
     return "attendance-create";
   }
-  
+
   return null;
 }
 /**
@@ -565,7 +625,7 @@ async function executeFlowFromTrigger(
 ): Promise<void> {
   // Try to find trigger node - check type first, then infer from label
   let triggerNode = nodes.find((n: unknown) => n.type === "trigger");
-  
+
   if (!triggerNode) {
     // Try fallback for legacy nodes - infer type from label
     const triggerNodeFallback = nodes.find((n: unknown) => {
@@ -575,11 +635,13 @@ async function executeFlowFromTrigger(
         return true;
       }
       // Also check for explicit trigger/default types
-      return n.type === "default" &&
+      return (
+        n.type === "default" &&
         (n.data?.label?.toLowerCase().includes("nova mensagem") ||
-         n.data?.label?.toLowerCase().includes("trigger"));
+          n.data?.label?.toLowerCase().includes("trigger"))
+      );
     });
-    
+
     if (triggerNodeFallback) {
       triggerNodeFallback.type = triggerNodeFallback.type || "trigger";
       triggerNode = triggerNodeFallback;
@@ -656,31 +718,31 @@ function sanitizeNodeType(nodeType: string): string {
   if (VALID_NODE_TYPES.has(nodeType)) return nodeType;
   // Try to map common variations
   const mappings: Record<string, string> = {
-    "http_request": "httpRequest",
+    http_request: "httpRequest",
     "http-request": "httpRequest",
-    "set_variable": "setVariable",
+    set_variable: "setVariable",
     "set-variable": "setVariable",
-    "create_ticket": "createTicket",
+    create_ticket: "createTicket",
     "create-ticket": "createTicket",
-    "transfer_human": "transferHuman",
+    transfer_human: "transferHuman",
     "transfer-human": "transferHuman",
-    "ai_assistant": "aiAssistant",
+    ai_assistant: "aiAssistant",
     "ai-assistant": "aiAssistant",
-    "ura_menu": "uraMenu",
+    ura_menu: "uraMenu",
     "ura-menu": "uraMenu",
-    "add_tag": "add_tag",
+    add_tag: "add_tag",
     "add-tag": "add_tag",
-    "assign_agent": "assign_agent",
+    assign_agent: "assign_agent",
     "assign-agent": "assign_agent",
-    "create_contact": "create_contact",
+    create_contact: "create_contact",
     "create-contact": "create_contact",
-    "create_task": "create_task",
+    create_task: "create_task",
     "create-task": "create_task",
-    "whatsapp_send": "whatsapp-send",
-    "email_send": "email-send",
-    "pix_confirmation": "pix-confirmation",
-    "check_prescription": "check-prescription",
-    "attendance_create": "attendance-create",
+    whatsapp_send: "whatsapp-send",
+    email_send: "email-send",
+    pix_confirmation: "pix-confirmation",
+    check_prescription: "check-prescription",
+    attendance_create: "attendance-create",
     // Template node types (visual editor) - FIXED MAPPINGS
     "webhook-trigger": "trigger",
     "if-node": "if-else",
@@ -720,7 +782,7 @@ async function executeNodeWithEdges(
   // Sanitize node type - check nodeType first, then infer from label for legacy nodes
   const rawType = (node.type as string) || "customNode";
   const nodeType = node.data?.nodeType as string;
-  
+
   // Try to infer node type from label for legacy/customNode/default types
   if (rawType === "customNode" || rawType === "default") {
     const inferredType = inferNodeTypeFromLabel(node.data?.label);
@@ -738,13 +800,14 @@ async function executeNodeWithEdges(
   if (!VALID_NODE_TYPES.has(node.type)) {
     console.warn(
       `[Flow Engine] SKIPPING unknown node type: "${rawType}" (label: ${node.data?.label || node.id}). ` +
-      `Valid types: ${Array.from(VALID_NODE_TYPES).join(", ")}`
+        `Valid types: ${Array.from(VALID_NODE_TYPES).join(", ")}`
     );
     // Still try to follow edges so the flow doesn't break
     const outgoingEdges = edges.filter((e: unknown) => e.source === node.id);
     for (const edge of outgoingEdges) {
       const nextNode = nodes.find((n: unknown) => n.id === edge.target);
-      if (nextNode) await executeNodeWithEdges(nextNode, nodes, edges, context, message);
+      if (nextNode)
+        await executeNodeWithEdges(nextNode, nodes, edges, context, message);
     }
     return;
   }
@@ -786,7 +849,6 @@ async function executeNodeWithEdges(
       }
 
       if (config.terminal || isTerminalMessage(node)) {
-
         return;
       }
       break;
@@ -800,7 +862,6 @@ async function executeNodeWithEdges(
 
         context.greeting = greeting;
         context.agent_name = context.agent_name || "Atendente";
-
       }
       break;
 
@@ -810,7 +871,6 @@ async function executeNodeWithEdges(
 
     case "transfer":
     case "transferHuman":
-
       await executeTransferHumanNode(config, context, message);
       return;
 
@@ -885,11 +945,16 @@ async function executeNodeWithEdges(
 
     case "email-send":
       // Email sending — log for now, implement with email provider
-      console.log(`[Flow Engine] Email to: ${config.to}, subject: ${config.subject}`);
+      console.log(
+        `[Flow Engine] Email to: ${config.to}, subject: ${config.subject}`
+      );
       break;
 
     case "whatsapp-send":
-      const waBody = replaceVariables(config.body || config.message || "", context);
+      const waBody = replaceVariables(
+        config.body || config.message || "",
+        context
+      );
       if (message.provider === "whatsapp") {
         await sendWhatsAppMessage({ to: message.fromNumber, message: waBody });
       } else if (message.provider === "instagram") {
@@ -923,7 +988,9 @@ async function executeNodeWithEdges(
       break;
 
     case "email-send-node":
-      console.log(`[Flow Engine] Email to: ${config.to}, subject: ${config.subject}`);
+      console.log(
+        `[Flow Engine] Email to: ${config.to}, subject: ${config.subject}`
+      );
       break;
 
     case "merge-node":
@@ -985,7 +1052,9 @@ async function executeNodeWithEdges(
       break;
 
     case "customNode":
-      console.warn(`[Flow Engine] customNode has no handler - ensure sanitizeNodeType mapped correctly`);
+      console.warn(
+        `[Flow Engine] customNode has no handler - ensure sanitizeNodeType mapped correctly`
+      );
       break;
 
     default:
@@ -995,7 +1064,6 @@ async function executeNodeWithEdges(
   const outgoingEdges = edges.filter((e: unknown) => e.source === node.id);
 
   if (outgoingEdges.length === 0) {
-
     return;
   }
 
@@ -1141,33 +1209,45 @@ async function executeWelcomeAgentNode(
 ) {
   const useAgentName = config.useAgentName !== false;
   const fallbackName = config.fallbackName || "Assistente Virtual";
-  
+
   // Get agent name from context (set in executeVisualFlow)
   const agentName = context.agent_name || (useAgentName ? fallbackName : null);
-  
+
   // Build message with agent name replacement
   let messageText = config.message || "Olá! Como posso te ajudar?";
-  
+
   // Replace {{agent_name}} placeholder
   if (agentName) {
     messageText = messageText.replace(/\{\{agent_name\}\}/g, agentName);
   }
-  
+
   const finalMessage = replaceVariables(messageText, context);
 
-  console.log(`[Flow Engine] Welcome Agent message: "${finalMessage.substring(0, 80)}..."`);
+  console.log(
+    `[Flow Engine] Welcome Agent message: "${finalMessage.substring(0, 80)}..."`
+  );
 
   if (message.provider === "whatsapp") {
-    await sendWhatsAppMessage({ to: message.fromNumber, message: finalMessage });
+    await sendWhatsAppMessage({
+      to: message.fromNumber,
+      message: finalMessage,
+    });
   } else if (message.provider === "instagram") {
-    await sendInstagramMessage({ to: message.fromNumber, message: finalMessage });
+    await sendInstagramMessage({
+      to: message.fromNumber,
+      message: finalMessage,
+    });
   }
 }
 
 /**
  * Execute AI Assistant node
  */
-async function executeAIAssistantNode(config: unknown, context: unknown, message: unknown) {
+async function executeAIAssistantNode(
+  config: unknown,
+  context: unknown,
+  message: unknown
+) {
   const systemPrompt = replaceVariables(
     config.systemPrompt || "Você é um assistente prestativo.",
     context
@@ -1276,7 +1356,6 @@ async function executeTransferHumanNode(
       message: confirmMessage,
     });
   }
-
 }
 
 /**
@@ -1345,13 +1424,16 @@ function executeSetVariableNode(config: unknown, context: unknown) {
   const variableName = config.variableName || "";
   const variableValue = replaceVariables(config.variableValue || "", context);
   context.variables[variableName] = variableValue;
-
 }
 
 /**
  * Execute URA Menu node
  */
-async function executeURAMenuNode(config: unknown, context: unknown, message: unknown) {
+async function executeURAMenuNode(
+  config: unknown,
+  context: unknown,
+  message: unknown
+) {
   const menuText = replaceVariables(config.menuText || "", context);
   const options = config.options || [];
 
@@ -1384,7 +1466,9 @@ async function executeCheckPrescriptionNode(
   const fileUrl = replaceVariables(config.fileUrl || "", context);
   const aiModel = config.aiModel || "gpt-4";
 
-  console.log(`[Flow Engine] Check Prescription: ${fileUrl}, model: ${aiModel}`);
+  console.log(
+    `[Flow Engine] Check Prescription: ${fileUrl}, model: ${aiModel}`
+  );
 
   // Use AI to analyze prescription
   try {
@@ -1392,7 +1476,8 @@ async function executeCheckPrescriptionNode(
       messages: [
         {
           role: "system" as const,
-          content: "Você é um farmacêutico especializado. Analise a receita médica e retorne: válida ou inválida, nome do medicamento, dosagem, e observações.",
+          content:
+            "Você é um farmacêutico especializado. Analise a receita médica e retorne: válida ou inválida, nome do medicamento, dosagem, e observações.",
         },
         {
           role: "user" as const,
@@ -1401,12 +1486,15 @@ async function executeCheckPrescriptionNode(
       ],
     });
 
-    const result = typeof response.choices[0].message.content === "string"
-      ? response.choices[0].message.content
-      : JSON.stringify(response.choices[0].message.content);
+    const result =
+      typeof response.choices[0].message.content === "string"
+        ? response.choices[0].message.content
+        : JSON.stringify(response.choices[0].message.content);
 
     context.variables.prescriptionResult = result;
-    context.variables.prescriptionValid = result.toLowerCase().includes("válida");
+    context.variables.prescriptionValid = result
+      .toLowerCase()
+      .includes("válida");
 
     // Send result to customer
     const reply = `📋 *Análise da Receita*\n\n${result}\n\nUm farmacêutico irá validar em breve.`;
@@ -1431,7 +1519,9 @@ async function executePixConfirmationNode(
   const pixKey = config.pixKey || "";
   const expectedAmount = config.expectedAmount || 0;
 
-  console.log(`[Flow Engine] Pix Confirmation: key=${pixKey}, amount=${expectedAmount}`);
+  console.log(
+    `[Flow Engine] Pix Confirmation: key=${pixKey}, amount=${expectedAmount}`
+  );
 
   context.variables.pixKey = pixKey;
   context.variables.pixAmount = expectedAmount;
@@ -1508,12 +1598,21 @@ async function executeAddTagNode(
   if (customerId && tag) {
     try {
       // Get current tags
-      const [customer] = await db.select().from(customers).where(eq(customers.id, customerId)).limit(1);
+      const [customer] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.id, customerId))
+        .limit(1);
       if (customer) {
-        const currentTags = customer.tags ? JSON.parse(customer.tags as string) : [];
+        const currentTags = customer.tags
+          ? JSON.parse(customer.tags as string)
+          : [];
         if (!currentTags.includes(tag)) {
           currentTags.push(tag);
-          await db.update(customers).set({ tags: JSON.stringify(currentTags) }).where(eq(customers.id, customerId));
+          await db
+            .update(customers)
+            .set({ tags: JSON.stringify(currentTags) })
+            .where(eq(customers.id, customerId));
         }
       }
     } catch (error) {
@@ -1540,7 +1639,11 @@ async function executeAssignAgentNode(
 
   // Find available agent
   try {
-    const agents = await db.select().from(users).where(and(eq(users.role, "agent"), eq(users.status, "active"))).limit(5);
+    const agents = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.role, "agent"), eq(users.status, "active")))
+      .limit(5);
 
     if (agents.length > 0) {
       const assignedAgent = agents[Math.floor(Math.random() * agents.length)];
@@ -1548,15 +1651,32 @@ async function executeAssignAgentNode(
       context.agent_name = assignedAgent.name;
 
       // Update conversation assignment
-      const [conv] = await db.select().from(conversations).where(and(eq(conversations.customerId, context.customer?.id), eq(conversations.status, "open"))).orderBy(desc(conversations.lastMessageAt)).limit(1);
+      const [conv] = await db
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.customerId, context.customer?.id),
+            eq(conversations.status, "open")
+          )
+        )
+        .orderBy(desc(conversations.lastMessageAt))
+        .limit(1);
 
       if (conv) {
-        await db.update(conversations).set({ assignedTo: assignedAgent.id, status: "assigned" }).where(eq(conversations.id, conv.id));
+        await db
+          .update(conversations)
+          .set({ assignedTo: assignedAgent.id, status: "assigned" })
+          .where(eq(conversations.id, conv.id));
       }
 
-      console.log(`[Flow Engine] Agent assigned: ${assignedAgent.name} (queue: ${queue})`);
+      console.log(
+        `[Flow Engine] Agent assigned: ${assignedAgent.name} (queue: ${queue})`
+      );
     } else if (fallback) {
-      console.log(`[Flow Engine] No agents available, using fallback: ${fallback}`);
+      console.log(
+        `[Flow Engine] No agents available, using fallback: ${fallback}`
+      );
       context.agent_name = fallback;
     }
   } catch (error) {
@@ -1576,7 +1696,11 @@ async function executeCreateContactNode(
   if (!db) return;
 
   try {
-    const existing = await db.select().from(customers).where(eq(customers.phone, message.fromNumber)).limit(1);
+    const existing = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.phone, message.fromNumber))
+      .limit(1);
 
     if (existing.length === 0) {
       const tags = config.tags ? JSON.stringify(config.tags) : "[]";
@@ -1588,7 +1712,9 @@ async function executeCreateContactNode(
       });
       console.log(`[Flow Engine] Contact created: ${message.fromNumber}`);
     } else {
-      console.log(`[Flow Engine] Contact already exists: ${message.fromNumber}`);
+      console.log(
+        `[Flow Engine] Contact already exists: ${message.fromNumber}`
+      );
     }
   } catch (error) {
     console.error("[Flow Engine] Create Contact error:", error);
@@ -1608,7 +1734,9 @@ async function executeCreateTaskNode(
   const priority = config.priority || "medium";
   const assignTo = config.assignTo || config.assignee || null;
 
-  console.log(`[Flow Engine] Task created: ${title} (priority: ${priority}, assignTo: ${assignTo})`);
+  console.log(
+    `[Flow Engine] Task created: ${title} (priority: ${priority}, assignTo: ${assignTo})`
+  );
 
   context.variables.lastTask = { title, description, priority, assignTo };
 }
@@ -1635,7 +1763,6 @@ async function executeHttpRequestNode(
 
     const data = await response.json();
     context.variables.httpResponse = data;
-
   } catch (error) {
     console.error(`[Flow Engine] HTTP Request error:`, error);
   }
@@ -1684,13 +1811,14 @@ function executeDatetimeNode(config: unknown, context: unknown) {
   const now = new Date();
 
   if (config.variableName) {
-    context.variables[config.variableName] = format === "iso" 
-      ? now.toISOString() 
-      : now.toLocaleString("pt-BR");
+    context.variables[config.variableName] =
+      format === "iso" ? now.toISOString() : now.toLocaleString("pt-BR");
   }
 
   if (config.addDays) {
-    const future = new Date(now.getTime() + config.addDays * 24 * 60 * 60 * 1000);
+    const future = new Date(
+      now.getTime() + config.addDays * 24 * 60 * 60 * 1000
+    );
     context.variables.futureDate = future.toISOString();
   }
 }
@@ -1701,22 +1829,25 @@ function executeDatetimeNode(config: unknown, context: unknown) {
 /**
  * Execute Business Hours node - checks if current time is within business hours
  */
-async function executeBusinessHoursNode(context: unknown, config: unknown = {}): Promise<boolean> {
+async function executeBusinessHoursNode(
+  context: unknown,
+  config: unknown = {}
+): Promise<boolean> {
   try {
     // Check if this is a holiday check
     const checkType = config.checkType || "business";
-    
+
     const result = await checkBusinessHours(new Date());
-    
+
     context.variables.isBusinessHours = result.isOpen;
     context.variables.businessHoursOpen = result.isOpen;
     context.variables.businessHoursSchedule = result.schedule;
-    
+
     if (result.holidayName) {
       context.variables.isHoliday = true;
       context.variables.holidayName = result.holidayName;
     }
-    
+
     return result.isOpen;
   } catch (error) {
     console.error("[Flow Engine] Business Hours check error:", error);
@@ -1728,11 +1859,9 @@ async function executeBusinessHoursNode(context: unknown, config: unknown = {}):
  * Start the flow engine processor
  */
 export function startFlowEngine() {
-
   setInterval(() => {
     processPendingMessages().catch(error => {
       console.error("[Flow Engine] Error in processor:", error);
     });
   }, 5000);
-
 }

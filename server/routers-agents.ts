@@ -258,10 +258,12 @@ async function computeAgentsWithMetrics(
   >();
   for (const s of surveys as any[]) {
     const agentId = Number((s as any).agentId);
-    if (!agentId) continue;
+    const rating = Number((s as any).rating);
+    if (!agentId || !Number.isFinite(rating) || rating < 1 || rating > 5)
+      continue;
     const prev = surveyAggByAgentId.get(agentId) || { total: 0, count: 0 };
     surveyAggByAgentId.set(agentId, {
-      total: prev.total + Number((s as any).rating || 0),
+      total: prev.total + rating,
       count: prev.count + 1,
     });
   }
@@ -283,8 +285,10 @@ async function computeAgentsWithMetrics(
   const agentsWithMetrics = allAgents.map((a: unknown) => {
     const agentConvs = convsByPrimaryAgentId.get(a.id) || [];
     const totalTickets = agentConvs.length;
+    // "Resolvidos" means conversations actually closed as sales, not every
+    // closed conversation (orcamento, conversa_anterior, engano, ...).
     const resolvedTickets = agentConvs.filter(
-      (c: unknown) => c.status === "closed"
+      (c: unknown) => c.status === "closed" && c.closeReason === "venda"
     ).length;
     const activeTickets = agentConvs.filter(
       (c: unknown) => c.status === "open" || c.status === "assigned"
@@ -322,9 +326,10 @@ async function computeAgentsWithMetrics(
     }
 
     const surveyAgg = surveyAggByAgentId.get(a.id);
+    const satisfactionResponseCount = surveyAgg?.count || 0;
     const satisfactionRate =
-      surveyAgg && surveyAgg.count > 0
-        ? (surveyAgg.total / (surveyAgg.count * 5)) * 100
+      satisfactionResponseCount > 0 && surveyAgg
+        ? (surveyAgg.total / (satisfactionResponseCount * 5)) * 100
         : 0;
 
     const lastActiveAtTs = lastActiveAtByAgentId.get(a.id);
@@ -352,6 +357,7 @@ async function computeAgentsWithMetrics(
       avgResponseTime: Math.round(avgResponseTime * 10) / 10,
       avgResolutionTime: Math.round(avgResolutionTime * 10) / 10,
       satisfactionRate: Math.round(satisfactionRate),
+      satisfactionResponseCount,
       activeTickets,
       responseCount,
       agentMsgCount: msgCount,
@@ -362,7 +368,7 @@ async function computeAgentsWithMetrics(
     };
   });
 
-  return { agentsWithMetrics, hasSurveyData: surveys.length > 0 };
+  return { agentsWithMetrics, hasSurveyData: surveyAggByAgentId.size > 0 };
 }
 
 export const agentsRouter = router({
