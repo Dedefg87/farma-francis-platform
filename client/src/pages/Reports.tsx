@@ -1,5 +1,6 @@
 import { buildReportKpis } from "@/components/reports/reports-kpis";
 import { buildReportSections } from "@/components/reports/reports-sections";
+import { PeriodComparisonView } from "@/components/reports/PeriodComparisonView";
 import { ReportFilters } from "@/components/reports/ReportFilters";
 import { ReportsHeader } from "@/components/reports/ReportsHeader";
 import {
@@ -200,6 +201,10 @@ export default function Reports() {
   const hourlyQuery = trpc.dashboardStats.getContactsByHour.useQuery({
     period: statsPeriod,
   });
+  const periodComparisonQuery = trpc.dashboardStats.getVariations.useQuery(
+    { period: statsPeriod },
+    { enabled: period !== "all", refetchInterval: false }
+  );
   const employeesQuery = trpc.employees.list.useQuery({ pageSize: 100 });
 
   const stats = statsQuery.data;
@@ -317,6 +322,8 @@ export default function Reports() {
       hourlyRows,
       totalContacts,
       employeeRows,
+      periodComparison:
+        period === "all" ? null : (periodComparisonQuery.data ?? null),
     });
   }
 
@@ -428,10 +435,18 @@ export default function Reports() {
         )}
 
         {reportType === "conversations" && (
-          <ConversationsView
-            channelRows={channelRows}
-            statusRows={statusRows}
-          />
+          <>
+            <ConversationsView
+              channelRows={channelRows}
+              statusRows={statusRows}
+            />
+            {period !== "all" ? (
+              <PeriodComparisonView
+                data={periodComparisonQuery.data}
+                periodLabel={periodLabels[period]}
+              />
+            ) : null}
+          </>
         )}
 
         {reportType === "agents" && <AgentsView rows={agentRows} />}

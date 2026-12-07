@@ -7,22 +7,32 @@ export function getDateRangeFromPeriod(
   const now = new Date();
 
   const setEndOfDayUTC = (date: Date) => {
-    const utc = new Date(Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      23, 59, 59, 999
-    ));
+    const utc = new Date(
+      Date.UTC(
+        date.getUTCFullYear(),
+        date.getUTCMonth(),
+        date.getUTCDate(),
+        23,
+        59,
+        59,
+        999
+      )
+    );
     return utc;
   };
 
   const setStartOfDayUTC = (date: Date) => {
-    const utc = new Date(Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      0, 0, 0, 0
-    ));
+    const utc = new Date(
+      Date.UTC(
+        date.getUTCFullYear(),
+        date.getUTCMonth(),
+        date.getUTCDate(),
+        0,
+        0,
+        0,
+        0
+      )
+    );
     return utc;
   };
 
@@ -55,20 +65,40 @@ export function getDateRangeFromPeriod(
 
     case "mes":
       // Mês calendário atual (UTC)
-      startDate = setStartOfDayUTC(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)));
+      startDate = setStartOfDayUTC(
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+      );
+      endDate = setEndOfDayUTC(now);
+      break;
+
+    case "ano":
+      // Ano calendário atual (UTC), do início do ano até hoje
+      startDate = setStartOfDayUTC(
+        new Date(Date.UTC(now.getUTCFullYear(), 0, 1))
+      );
+      endDate = setEndOfDayUTC(now);
+      break;
+
+    case "todos":
+      // Sem limite inicial; até o fim do dia atual
+      startDate = new Date(0);
       endDate = setEndOfDayUTC(now);
       break;
 
     case "mes_anterior":
       // Mês anterior completo (UTC)
-      const firstDayCurrentMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      const firstDayCurrentMonth = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
+      );
       const lastDayPreviousMonth = new Date(firstDayCurrentMonth);
       lastDayPreviousMonth.setUTCDate(lastDayPreviousMonth.getUTCDate() - 1);
-      const firstDayPreviousMonth = new Date(Date.UTC(
-        lastDayPreviousMonth.getUTCFullYear(),
-        lastDayPreviousMonth.getUTCMonth(),
-        1
-      ));
+      const firstDayPreviousMonth = new Date(
+        Date.UTC(
+          lastDayPreviousMonth.getUTCFullYear(),
+          lastDayPreviousMonth.getUTCMonth(),
+          1
+        )
+      );
       startDate = setStartOfDayUTC(firstDayPreviousMonth);
       endDate = setEndOfDayUTC(lastDayPreviousMonth);
       break;

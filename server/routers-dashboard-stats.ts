@@ -20,7 +20,7 @@ import type {
   HourlyContacts,
   QueueStats,
   VariationMetrics,
-} from '@shared/types/dashboard';
+} from "@shared/types/dashboard";
 
 // IMPORT DA FUNÇÃO getDateRangeFromPeriod
 import { getDateRangeFromPeriod } from "./utils/date-range";
@@ -31,7 +31,7 @@ function formatSecondsToHMS(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   const seconds = Math.round(totalSeconds % 60);
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 export const dashboardStatsRouter = router({
@@ -58,7 +58,9 @@ export const dashboardStatsRouter = router({
         input?.endDate
       );
 
-      console.log(`[getStats] Período: ${period}, Filtrando entre ${start.toISOString()} e ${end.toISOString()} (TMA/SLA por conversas encerradas)`);
+      console.log(
+        `[getStats] Período: ${period}, Filtrando entre ${start.toISOString()} e ${end.toISOString()} (TMA/SLA por conversas encerradas)`
+      );
 
       const agentId = input?.agentId;
       const dateFilter = and(
@@ -97,7 +99,10 @@ export const dashboardStatsRouter = router({
       const messagesReceivedResult = await db
         .select({ count: sql<number>`count(*)` })
         .from(conversationMessages)
-        .innerJoin(conversations, eq(conversationMessages.conversationId, conversations.id))
+        .innerJoin(
+          conversations,
+          eq(conversationMessages.conversationId, conversations.id)
+        )
         .where(
           and(
             eq(conversationMessages.senderType, "customer"),
@@ -114,11 +119,14 @@ export const dashboardStatsRouter = router({
         .where(eq(users.role, "user"));
       const totalAgents = totalAgentsResult[0]?.count || 0;
 
-      const avgPerAgent = totalAgents > 0 ? Math.round(totalConversations / totalAgents) : 0;
+      const avgPerAgent =
+        totalAgents > 0 ? Math.round(totalConversations / totalAgents) : 0;
 
       let avgHandlingTime = "00:00:00";
       const avgTimeResult = await db
-        .select({ avgMs: sql<number>`COALESCE(AVG(TIMESTAMPDIFF(MICROSECOND, ${conversations.openedAt}, ${conversations.closedAt})), 0)` })
+        .select({
+          avgMs: sql<number>`COALESCE(AVG(TIMESTAMPDIFF(MICROSECOND, ${conversations.openedAt}, ${conversations.closedAt})), 0)`,
+        })
         .from(conversations)
         .where(
           and(
@@ -136,24 +144,28 @@ export const dashboardStatsRouter = router({
       const slaTotalResult = await db
         .select({ n: sql<number>`count(*)` })
         .from(conversations)
-        .where(and(
-          eq(conversations.status, "closed"),
-          eq(conversations.closeReason, "venda"),
-          gte(conversations.closedAt, start),
-          lte(conversations.closedAt, end),
-          ...(agentId ? [eq(conversations.assignedTo, agentId)] : [])
-        ));
+        .where(
+          and(
+            eq(conversations.status, "closed"),
+            eq(conversations.closeReason, "venda"),
+            gte(conversations.closedAt, start),
+            lte(conversations.closedAt, end),
+            ...(agentId ? [eq(conversations.assignedTo, agentId)] : [])
+          )
+        );
       const slaTargetResult = await db
         .select({ n: sql<number>`count(*)` })
         .from(conversations)
-        .where(and(
-          eq(conversations.status, "closed"),
-          eq(conversations.closeReason, "venda"),
-          gte(conversations.closedAt, start),
-          lte(conversations.closedAt, end),
-          sql`TIMESTAMPDIFF(MINUTE, ${conversations.openedAt}, ${conversations.closedAt}) <= ${SLA_TARGET_MINUTES}`,
-          ...(agentId ? [eq(conversations.assignedTo, agentId)] : [])
-        ));
+        .where(
+          and(
+            eq(conversations.status, "closed"),
+            eq(conversations.closeReason, "venda"),
+            gte(conversations.closedAt, start),
+            lte(conversations.closedAt, end),
+            sql`TIMESTAMPDIFF(MINUTE, ${conversations.openedAt}, ${conversations.closedAt}) <= ${SLA_TARGET_MINUTES}`,
+            ...(agentId ? [eq(conversations.assignedTo, agentId)] : [])
+          )
+        );
       const slaTotal = Number(slaTotalResult[0]?.n) || 0;
       const slaMet = Number(slaTargetResult[0]?.n) || 0;
       return {
@@ -194,10 +206,12 @@ export const dashboardStatsRouter = router({
           count: sql<number>`count(*)`,
         })
         .from(conversations)
-        .where(and(
-          gte(conversations.openedAt, start),
-          lte(conversations.openedAt, end)
-        ))
+        .where(
+          and(
+            gte(conversations.openedAt, start),
+            lte(conversations.openedAt, end)
+          )
+        )
         .groupBy(conversations.channel);
 
       return result;
@@ -230,10 +244,12 @@ export const dashboardStatsRouter = router({
           count: sql<number>`count(*)`,
         })
         .from(conversations)
-        .where(and(
-          gte(conversations.openedAt, start),
-          lte(conversations.openedAt, end)
-        ))
+        .where(
+          and(
+            gte(conversations.openedAt, start),
+            lte(conversations.openedAt, end)
+          )
+        )
         .groupBy(conversations.status);
 
       return result;
@@ -251,74 +267,97 @@ export const dashboardStatsRouter = router({
     )
     .query(async ({ input }): Promise<AgentStats[]> => {
       try {
-      const rawPeriod = input?.period || "mes";
-      const db = await getDb();
-      if (!db) throw new Error("Database not available");
+        const rawPeriod = input?.period || "mes";
+        const db = await getDb();
+        if (!db) throw new Error("Database not available");
 
-      const { startDate: start, endDate: end } = getDateRangeFromPeriod(
-        rawPeriod,
-        input?.startDate,
-        input?.endDate
-      );
+        const { startDate: start, endDate: end } = getDateRangeFromPeriod(
+          rawPeriod,
+          input?.startDate,
+          input?.endDate
+        );
 
-      console.log(`[getAgentStats] Período: ${rawPeriod}`);
-      console.log(`[getAgentStats] startDate (local): ${start.toString()}`);
-      console.log(`[getAgentStats] startDate (ISO):   ${start.toISOString()}`);
-      console.log(`[getAgentStats] endDate (local):   ${end.toString()}`);
-      console.log(`[getAgentStats] endDate (ISO):     ${end.toISOString()}`);
+        console.log(`[getAgentStats] Período: ${rawPeriod}`);
+        console.log(`[getAgentStats] startDate (local): ${start.toString()}`);
+        console.log(
+          `[getAgentStats] startDate (ISO):   ${start.toISOString()}`
+        );
+        console.log(`[getAgentStats] endDate (local):   ${end.toString()}`);
+        console.log(`[getAgentStats] endDate (ISO):     ${end.toISOString()}`);
 
-      // Estratégia: Filtros independentes
-      // - Conversas: filtradas por openedAt (período)
-      // - Mensagens: filtradas por createdAt (período), vinculadas a conversas do período
-      // Isso evita que mensagens de conversas antigas entrem ou que conversas sem mensagens no período sejam incluídas nas contagens de mensagens
+        // Estratégia: Filtros independentes
+        // - Conversas: filtradas por openedAt (período)
+        // - Mensagens: filtradas por createdAt (período), vinculadas a conversas do período
+        // Isso evita que mensagens de conversas antigas entrem ou que conversas sem mensagens no período sejam incluídas nas contagens de mensagens
 
-      const agentStats = await db
-        .select({
-          agentId: users.id,
-          agentName: users.name,
-                    // Conversas no período (abertas no período)
-          totalConversations: sql<number>`COUNT(DISTINCT ${conversations.id})`,
-          daysActive: sql<number>`COUNT(DISTINCT DATE(${conversations.openedAt}))`,
-          // TMA baseado apenas em conversas ENCERRADAS no período
-          avgHandlingTime: sql<number>`COALESCE((SELECT AVG(TIMESTAMPDIFF(MICROSECOND, cc.opened_at, cc.closed_at)) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.closed_at IS NOT NULL AND cc.closed_at >= ${start} AND cc.closed_at <= ${end}), 0)`,
-          // Mensagens no período VINCULADAS a conversas do período (senderType analisado via CASE)
-          messagesSent: sql<number>`SUM(CASE WHEN ${conversationMessages.senderType} = 'agent' THEN 1 ELSE 0 END)`,
-          messagesReceived: sql<number>`SUM(CASE WHEN ${conversationMessages.senderType} = 'customer' THEN 1 ELSE 0 END)`,
-          slaTotal: sql<number>`(SELECT COUNT(*) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.status = 'closed' AND cc.close_reason = 'venda' AND cc.closed_at >= ${start} AND cc.closed_at <= ${end})`,
-          slaMet: sql<number>`(SELECT COUNT(*) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.status = 'closed' AND cc.close_reason = 'venda' AND cc.closed_at >= ${start} AND cc.closed_at <= ${end} AND TIMESTAMPDIFF(MINUTE, cc.opened_at, cc.closed_at) <= ${SLA_TARGET_MINUTES})`,
-        })
-        .from(users)
-        // LEFT JOIN conversations: apenas conversas do agente no período
-        .leftJoin(conversations, and(
-          eq(conversations.assignedTo, users.id),
-          gte(conversations.openedAt, start),
-          lte(conversations.openedAt, end)
-        ))
-        // LEFT JOIN messages: apenas mensagens no período E daquelas conversas
-        .leftJoin(conversationMessages, and(
-          eq(conversationMessages.conversationId, conversations.id),
-          gte(conversationMessages.createdAt, start),
-          lte(conversationMessages.createdAt, end)
-        ))
-        .where(eq(users.role, "user"))
-        .groupBy(users.id, users.name)
-        .orderBy(sql`COUNT(DISTINCT ${conversations.id}) DESC`);
+        const agentStats = await db
+          .select({
+            agentId: users.id,
+            agentName: users.name,
+            // Conversas no período (abertas no período)
+            totalConversations: sql<number>`COUNT(DISTINCT ${conversations.id})`,
+            daysActive: sql<number>`COUNT(DISTINCT DATE(${conversations.openedAt}))`,
+            // TMA baseado apenas em conversas ENCERRADAS no período
+            avgHandlingTime: sql<number>`COALESCE((SELECT AVG(TIMESTAMPDIFF(MICROSECOND, cc.opened_at, cc.closed_at)) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.closed_at IS NOT NULL AND cc.closed_at >= ${start} AND cc.closed_at <= ${end}), 0)`,
+            // Mensagens no período VINCULADAS a conversas do período (senderType analisado via CASE)
+            messagesSent: sql<number>`SUM(CASE WHEN ${conversationMessages.senderType} = 'agent' THEN 1 ELSE 0 END)`,
+            messagesReceived: sql<number>`SUM(CASE WHEN ${conversationMessages.senderType} = 'customer' THEN 1 ELSE 0 END)`,
+            slaTotal: sql<number>`(SELECT COUNT(*) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.status = 'closed' AND cc.close_reason = 'venda' AND cc.closed_at >= ${start} AND cc.closed_at <= ${end})`,
+            slaMet: sql<number>`(SELECT COUNT(*) FROM conversations cc WHERE cc.assigned_to = ${users.id} AND cc.status = 'closed' AND cc.close_reason = 'venda' AND cc.closed_at >= ${start} AND cc.closed_at <= ${end} AND TIMESTAMPDIFF(MINUTE, cc.opened_at, cc.closed_at) <= ${SLA_TARGET_MINUTES})`,
+          })
+          .from(users)
+          // LEFT JOIN conversations: apenas conversas do agente no período
+          .leftJoin(
+            conversations,
+            and(
+              eq(conversations.assignedTo, users.id),
+              gte(conversations.openedAt, start),
+              lte(conversations.openedAt, end)
+            )
+          )
+          // LEFT JOIN messages: apenas mensagens no período E daquelas conversas
+          .leftJoin(
+            conversationMessages,
+            and(
+              eq(conversationMessages.conversationId, conversations.id),
+              gte(conversationMessages.createdAt, start),
+              lte(conversationMessages.createdAt, end)
+            )
+          )
+          .where(eq(users.role, "user"))
+          .groupBy(users.id, users.name)
+          .orderBy(sql`COUNT(DISTINCT ${conversations.id}) DESC`);
 
-      console.log(`[getAgentStats] Resultado:`, JSON.stringify(agentStats));
+        console.log(`[getAgentStats] Resultado:`, JSON.stringify(agentStats));
 
-      const rows = Array.isArray(agentStats) ? agentStats : [];
-      return rows.map((stat) => ({
-        agentId: stat.agentId,
-        agentName: String(stat.agentName || "").trim() || ("Agente " + String(stat.agentId || "")),
-        photo: null,
-        totalConversations: Number(stat.totalConversations) || 0,
-        daysActive: Number(stat.daysActive) || 0,
-        avgPerDay: Number(stat.daysActive) > 0 ? Number(((Number(stat.totalConversations) || 0) / Number(stat.daysActive)).toFixed(1)) : 0,
-        messagesSent: Number(stat.messagesSent) || 0,
-        messagesReceived: Number(stat.messagesReceived) || 0,
-        sla: Number(stat.slaTotal) > 0 ? Math.round((Number(stat.slaMet) / Number(stat.slaTotal)) * 100) : null,
-        tma: stat.avgHandlingTime ? formatSecondsToHMS(Number(stat.avgHandlingTime) / 1000000) : "00:00:00",
-      }));
+        const rows = Array.isArray(agentStats) ? agentStats : [];
+        return rows.map(stat => ({
+          agentId: stat.agentId,
+          agentName:
+            String(stat.agentName || "").trim() ||
+            "Agente " + String(stat.agentId || ""),
+          photo: null,
+          totalConversations: Number(stat.totalConversations) || 0,
+          daysActive: Number(stat.daysActive) || 0,
+          avgPerDay:
+            Number(stat.daysActive) > 0
+              ? Number(
+                  (
+                    (Number(stat.totalConversations) || 0) /
+                    Number(stat.daysActive)
+                  ).toFixed(1)
+                )
+              : 0,
+          messagesSent: Number(stat.messagesSent) || 0,
+          messagesReceived: Number(stat.messagesReceived) || 0,
+          sla:
+            Number(stat.slaTotal) > 0
+              ? Math.round((Number(stat.slaMet) / Number(stat.slaTotal)) * 100)
+              : null,
+          tma: stat.avgHandlingTime
+            ? formatSecondsToHMS(Number(stat.avgHandlingTime) / 1000000)
+            : "00:00:00",
+        }));
       } catch (err: any) {
         console.error("[getAgentStats] erro:", err?.message || err);
         return [];
@@ -343,8 +382,12 @@ export const dashboardStatsRouter = router({
       let startDate: Date;
       let endDate: Date;
 
-      // Se período é "all" ou "todas", não aplicar filtro de data (pegar tudo)
-      if (rawPeriod === "all" || rawPeriod === "todas") {
+      // Se período é "all", "todas" ou "todos", não aplicar filtro de data
+      if (
+        rawPeriod === "all" ||
+        rawPeriod === "todas" ||
+        rawPeriod === "todos"
+      ) {
         startDate = new Date(0); // epoch
         endDate = new Date();
       } else {
@@ -358,10 +401,18 @@ export const dashboardStatsRouter = router({
       }
 
       console.log(`[getContactsByHour] Período: ${rawPeriod}`);
-      console.log(`[getContactsByHour] startDate (local): ${startDate.toString()}`);
-      console.log(`[getContactsByHour] startDate (ISO):   ${startDate.toISOString()}`);
-      console.log(`[getContactsByHour] endDate (local):   ${endDate.toString()}`);
-      console.log(`[getContactsByHour] endDate (ISO):     ${endDate.toISOString()}`);
+      console.log(
+        `[getContactsByHour] startDate (local): ${startDate.toString()}`
+      );
+      console.log(
+        `[getContactsByHour] startDate (ISO):   ${startDate.toISOString()}`
+      );
+      console.log(
+        `[getContactsByHour] endDate (local):   ${endDate.toString()}`
+      );
+      console.log(
+        `[getContactsByHour] endDate (ISO):     ${endDate.toISOString()}`
+      );
 
       // Consulta: contar conversas únicas por data+hora
       const result = await db
@@ -378,10 +429,19 @@ export const dashboardStatsRouter = router({
             lte(conversationMessages.createdAt, endDate)
           )
         )
-        .groupBy(sql`DATE(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`, sql`HOUR(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`)
-        .orderBy(sql`DATE(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`, sql`HOUR(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`);
+        .groupBy(
+          sql`DATE(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`,
+          sql`HOUR(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`
+        )
+        .orderBy(
+          sql`DATE(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`,
+          sql`HOUR(CONVERT_TZ(${conversationMessages.createdAt}, '+00:00', '-03:00'))`
+        );
 
-      console.log(`[getContactsByHour] Resultado bruto:`, JSON.stringify(result));
+      console.log(
+        `[getContactsByHour] Resultado bruto:`,
+        JSON.stringify(result)
+      );
 
       // Consolidar: somar todas as horas de todos os dias do período, retornar array[24]
       const hoursArray = Array(24).fill(0);
@@ -414,15 +474,17 @@ export const dashboardStatsRouter = router({
       );
 
       // Primeiro, buscar todas as filas
-      const allQueues = await db.select({
-        id: queues.id,
-        name: queues.name,
-        color: queues.color,
-      }).from(queues);
+      const allQueues = await db
+        .select({
+          id: queues.id,
+          name: queues.name,
+          color: queues.color,
+        })
+        .from(queues);
 
       // Para cada fila, contar conversas no período
       const queueStats = await Promise.all(
-        allQueues.map(async (queue) => {
+        allQueues.map(async queue => {
           const [{ count }] = await db
             .select({ count: sql<number>`count(*)` })
             .from(conversations)
@@ -479,19 +541,20 @@ export const dashboardStatsRouter = router({
       if (!db) throw new Error("Database not available");
 
       // Determinar ranges para período atual e anterior
-      const { startDate: currentStart, endDate: currentEnd } = getDateRangeFromPeriod(
-        rawPeriod,
-        input?.startDate,
-        input?.endDate
-      );
+      const { startDate: currentStart, endDate: currentEnd } =
+        getDateRangeFromPeriod(rawPeriod, input?.startDate, input?.endDate);
 
       // Calcular período anterior de mesma duração
       const durationMs = currentEnd.getTime() - currentStart.getTime();
       const previousStart = new Date(currentStart.getTime() - durationMs);
       const previousEnd = new Date(currentStart.getTime() - 1); // 1ms antes do atual
 
-      console.log(`[getVariations] Current: ${currentStart.toISOString()} a ${currentEnd.toISOString()}`);
-      console.log(`[getVariations] Previous: ${previousStart.toISOString()} a ${previousEnd.toISOString()}`);
+      console.log(
+        `[getVariations] Current: ${currentStart.toISOString()} a ${currentEnd.toISOString()}`
+      );
+      console.log(
+        `[getVariations] Previous: ${previousStart.toISOString()} a ${previousEnd.toISOString()}`
+      );
 
       // Helper para obter métricas de um período
       const getMetrics = async (start: Date, end: Date) => {
@@ -507,7 +570,9 @@ export const dashboardStatsRouter = router({
         const conversationsCount = convResult?.count || 0;
 
         const [custResult] = await db
-          .select({ count: sql<number>`count(DISTINCT ${conversations.customerPhone})` })
+          .select({
+            count: sql<number>`count(DISTINCT ${conversations.customerPhone})`,
+          })
           .from(conversations)
           .where(dateFilter);
         const uniqueCustomers = custResult?.count || 0;
@@ -559,7 +624,10 @@ export const dashboardStatsRouter = router({
         conversations: {
           current: current.conversations,
           previous: previous.conversations,
-          variation: calcVariation(current.conversations, previous.conversations),
+          variation: calcVariation(
+            current.conversations,
+            previous.conversations
+          ),
         },
         customers: {
           current: current.customers,
@@ -574,7 +642,10 @@ export const dashboardStatsRouter = router({
         messagesReceived: {
           current: current.messagesReceived,
           previous: previous.messagesReceived,
-          variation: calcVariation(current.messagesReceived, previous.messagesReceived),
+          variation: calcVariation(
+            current.messagesReceived,
+            previous.messagesReceived
+          ),
         },
       };
     }),

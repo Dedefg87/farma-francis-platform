@@ -5,6 +5,7 @@ import type {
   HourlyPoint,
 } from "@/components/reports/ReportViews";
 import type { ReportSection, ReportType } from "@/lib/reports-export";
+import type { PeriodComparison } from "@/components/reports/PeriodComparisonView";
 
 function percent(part: number, total: number): number {
   return total > 0 ? Math.round((part / total) * 1000) / 10 : 0;
@@ -23,6 +24,7 @@ export interface ReportSectionsData {
   hourlyRows: HourlyPoint[];
   totalContacts: number;
   employeeRows: EmployeeRow[];
+  periodComparison?: PeriodComparison | null;
 }
 
 export function buildReportSections(
@@ -38,7 +40,7 @@ export function buildReportSections(
       (sum, item) => sum + item.value,
       0
     );
-    return [
+    const sections: ReportSection[] = [
       {
         title: "Resumo executivo",
         headers: ["Métrica", "Valor"],
@@ -72,6 +74,33 @@ export function buildReportSections(
         emptyMessage: "Nenhum status com movimento",
       },
     ];
+
+    if (data.periodComparison) {
+      const comparisonRows = [
+        ["Conversas", data.periodComparison.conversations],
+        ["Clientes únicos", data.periodComparison.customers],
+        ["Mensagens enviadas", data.periodComparison.messagesSent],
+        ["Mensagens recebidas", data.periodComparison.messagesReceived],
+      ] as const;
+
+      sections.push({
+        title: "Comparativo entre períodos",
+        headers: [
+          "Métrica",
+          "Período atual",
+          "Período anterior",
+          "Variação (%)",
+        ],
+        rows: comparisonRows.map(([label, item]) => [
+          label,
+          item.current,
+          item.previous,
+          `${item.variation > 0 ? "+" : ""}${item.variation}`,
+        ]),
+      });
+    }
+
+    return sections;
   }
 
   if (type === "agents") {
