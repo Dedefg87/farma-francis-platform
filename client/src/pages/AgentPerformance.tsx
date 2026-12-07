@@ -36,6 +36,7 @@ import {
   ThumbsUp,
   AlertCircle,
   Download,
+  RefreshCw,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -50,11 +51,50 @@ interface AgentMetrics {
   avgResolutionTime: number; // em horas
   satisfactionRate: number; // 0-100
   activeTickets: number;
+  responseCount?: number;
   agentMsgCount?: number;
   lastActiveAt?: string | Date | null;
   badges: string[];
   trend: "up" | "down" | "stable";
   trendValue: number;
+}
+
+function formatDuration(minutes: number | null | undefined): string {
+  if (minutes == null) return "—";
+  const value = Number(minutes);
+  if (!Number.isFinite(value) || value < 0) return "—";
+
+  const totalSeconds = Math.round(value * 60);
+  if (totalSeconds === 0) return "0s";
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+
+  const hours = Math.floor(totalSeconds / 3600);
+  const remainingMinutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) {
+    return remainingMinutes > 0
+      ? `${hours}h ${remainingMinutes}min`
+      : `${hours}h`;
+  }
+  return seconds > 0
+    ? `${remainingMinutes}min ${seconds}s`
+    : `${remainingMinutes}min`;
+}
+
+function hasResponseTime(agent: AgentMetrics): boolean {
+  return (agent.responseCount ?? (agent.avgResponseTime > 0 ? 1 : 0)) > 0;
+}
+
+function formatResponseTime(agent: AgentMetrics): string {
+  return hasResponseTime(agent) ? formatDuration(agent.avgResponseTime) : "—";
+}
+
+function formatLastActive(value?: string | Date | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return formatDistanceToNow(date, { addSuffix: true, locale: ptBR });
 }
 
 export default function AgentPerformance() {
@@ -77,18 +117,19 @@ function AgentPerformanceContent() {
   const pageSize = 10;
 
   // Buscar dados reais via tRPC
-  const { data, isLoading, error } = trpc.agents.list.useQuery(
-    {
-      page: currentPage,
-      pageSize,
-      timeRange,
-      sortBy,
-    },
-    {
-      retry: 1,
-      refetchOnWindowFocus: false,
-    }
-  );
+  const { data, isLoading, error, isFetching, refetch } =
+    trpc.agents.list.useQuery(
+      {
+        page: currentPage,
+        pageSize,
+        timeRange,
+        sortBy,
+      },
+      {
+        retry: 1,
+        refetchOnWindowFocus: false,
+      }
+    );
 
   // Buscar dados do gráfico
   const { data: chartData, isLoading: isChartLoading } =
@@ -105,11 +146,11 @@ function AgentPerformanceContent() {
     );
 
   // Handle both array and object data formats
-  let agentsList: unknown[] = [];
+  let agentsList: AgentMetrics[] = [];
   if (Array.isArray(data)) {
-    agentsList = data;
+    agentsList = data as AgentMetrics[];
   } else if (data && Array.isArray(data?.agents)) {
-    agentsList = data.agents;
+    agentsList = data.agents as AgentMetrics[];
   }
 
   const agents = agentsList;
@@ -130,11 +171,23 @@ function AgentPerformanceContent() {
     (sum, a) => sum + (a.resolvedTickets || 0),
     0
   );
+  const totalResponseSamples = agents.reduce(
+    (sum, agent) => sum + (agent.responseCount || 0),
+    0
+  );
   const avgResponseTime =
-    agents.length > 0
-      ? agents.reduce((sum, a) => sum + (a.avgResponseTime || 0), 0) /
-        agents.length
-      : 0;
+    totalResponseSamples > 0
+      ? agents.reduce(
+          (sum, agent) =>
+            sum + (agent.avgResponseTime || 0) * (agent.responseCount || 0),
+          0
+        ) / totalResponseSamples
+      : agents.length > 0
+        ? agents.reduce((sum, agent) => sum + (agent.avgResponseTime || 0), 0) /
+          agents.length
+        : 0;
+  const hasResponseSamples =
+    totalResponseSamples > 0 || agents.some(agent => agent.avgResponseTime > 0);
   const avgSatisfaction =
     agents.length > 0
       ? agents.reduce((sum, a) => sum + (a.satisfactionRate || 0), 0) /
@@ -270,19 +323,35 @@ function AgentPerformanceContent() {
       : [];
 
   return (
-    <div className="container py-8 space-y-6 mt-16">
+    <div className="container mx-auto max-w-7xl space-y-6 px-4 py-8 mt-16">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">
+          <p className="text-sm font-semibold uppercase tracking-wider text-primary">
+            Gestão de atendimento
+          </p>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight text-foreground">
             Performance de Agentes
           </h1>
-          <p className="text-muted-foreground mt-1">
-            Acompanhe métricas e rankings da equipe em tempo real
+          <p className="mt-2 max-w-2xl text-muted-foreground">
+            Acompanhe produtividade, qualidade e velocidade da equipe. Tempo de
+            resposta = tempo até o atendente responder ao cliente.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="icon"
+            onClick={() => void refetch()}
+            disabled={isFetching}
+            title="Atualizar dados"
+            aria-label="Atualizar dados"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`}
+            />
+          </Button>
           <Select
             value={timeRange}
             onValueChange={val => setTimeRange(val as typeof timeRange)}
@@ -311,11 +380,30 @@ function AgentPerformanceContent() {
         </div>
       </div>
 
+      {error ? (
+        <Card className="border-red-200 bg-red-50 p-4">
+          <div className="flex items-start gap-3 text-red-700">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            <div>
+              <p className="font-semibold">
+                Não foi possível carregar a performance da equipe
+              </p>
+              <p className="mt-1 text-sm">{error.message}</p>
+            </div>
+          </div>
+        </Card>
+      ) : null}
+
       {/* Gráfico de Tendência */}
-      <Card className="p-6">
-        <h2 className="text-lg font-semibold text-foreground mb-4">
-          Evolução de Performance
-        </h2>
+      <Card className="rounded-2xl p-6 shadow-sm">
+        <div className="mb-4">
+          <h2 className="text-lg font-semibold text-foreground">
+            Evolução de Performance
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Tendências de atendimentos, resolução e satisfação no período.
+          </p>
+        </div>
         <TimeSeriesChart
           data={chartData || []}
           series={chartSeries}
@@ -330,8 +418,8 @@ function AgentPerformanceContent() {
       </Card>
 
       {/* Métricas Gerais */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card className="p-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Card className="rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Total de Tickets</p>
@@ -343,7 +431,7 @@ function AgentPerformanceContent() {
           </div>
         </Card>
 
-        <Card className="p-4">
+        <Card className="rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Taxa de Resolução</p>
@@ -358,22 +446,24 @@ function AgentPerformanceContent() {
           </div>
         </Card>
 
-        <Card className="p-4">
+        <Card className="rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">
                 Tempo Médio de Resposta
               </p>
               <p className="text-2xl font-bold text-foreground mt-1">
-                {avgResponseTime.toFixed(1)}
-                min
+                {hasResponseSamples ? formatDuration(avgResponseTime) : "—"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Atendente responde ao cliente
               </p>
             </div>
             <Clock className="h-8 w-8 text-orange-500" />
           </div>
         </Card>
 
-        <Card className="p-4">
+        <Card className="rounded-2xl p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Satisfação Média</p>
@@ -387,12 +477,12 @@ function AgentPerformanceContent() {
       </div>
 
       {/* Filtros */}
-      <Card className="p-4">
-        <div className="flex items-center gap-4">
+      <Card className="rounded-2xl p-4 shadow-sm">
+        <div className="flex flex-col items-start gap-3 lg:flex-row lg:items-center lg:gap-4">
           <span className="text-sm font-semibold text-foreground">
             Ordenar por:
           </span>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {[
               { value: "satisfaction", label: "Satisfação" },
               { value: "resolved", label: "Tickets Resolvidos" },
@@ -436,32 +526,22 @@ function AgentPerformanceContent() {
       {/* Ranking de Agentes */}
       {!isLoading && agents.length > 0 && (
         <div className="space-y-3">
-          {agents.map((agent: unknown, index: number) => (
+          {agents.map((agent: AgentMetrics, index: number) => (
             <Card
               key={agent.id}
-              className="p-6 hover:shadow-md transition-shadow"
+              className="rounded-2xl p-5 shadow-sm transition-shadow hover:shadow-md"
             >
-              <div className="flex items-start gap-6">
+              <div className="flex items-start gap-4 md:gap-6">
                 {/* Posição */}
                 <div className="flex flex-col items-center">
                   <div
-                    className={`w-12 h-12 rounded-full flex items-center justify-center text-xl font-bold ${
-                      index === 0
-                        ? "bg-yellow-100 text-yellow-700"
-                        : index === 1
-                          ? "bg-gray-100 text-gray-700"
-                          : index === 2
-                            ? "bg-orange-100 text-orange-700"
-                            : "bg-blue-50 text-blue-600"
+                    className={`flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold ${
+                      index < 3
+                        ? "bg-primary/10 text-primary"
+                        : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {index === 0
-                      ? "🥇"
-                      : index === 1
-                        ? "🥈"
-                        : index === 2
-                          ? "🥉"
-                          : `#${index + 1}`}
+                    #{(pagination.page - 1) * pagination.pageSize + index + 1}
                   </div>
                 </div>
 
@@ -518,7 +598,11 @@ function AgentPerformanceContent() {
                         Tempo de Resposta
                       </p>
                       <p className="text-lg font-semibold text-foreground">
-                        {(agent.avgResponseTime || 0).toFixed(1)}min
+                        {formatResponseTime(agent)}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {agent.responseCount || 0} resposta
+                        {(agent.responseCount || 0) === 1 ? "" : "s"}
                       </p>
                     </div>
 
@@ -557,13 +641,7 @@ function AgentPerformanceContent() {
                   <div className="mt-4 flex flex-wrap gap-4 text-xs text-muted-foreground">
                     <span>Mensagens do agente: {agent.agentMsgCount ?? 0}</span>
                     <span>
-                      Última atividade:{" "}
-                      {agent.lastActiveAt
-                        ? formatDistanceToNow(new Date(agent.lastActiveAt), {
-                            addSuffix: true,
-                            locale: ptBR,
-                          })
-                        : "—"}
+                      Última atividade: {formatLastActive(agent.lastActiveAt)}
                     </span>
                   </div>
                 </div>
@@ -577,7 +655,11 @@ function AgentPerformanceContent() {
                   >
                     Ver Detalhes
                   </Button>
-                  <Button variant="ghost" size="sm">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDetailsAgent(agent)}
+                  >
                     Feedback
                   </Button>
                 </div>
@@ -616,7 +698,7 @@ function AgentPerformanceContent() {
       )}
 
       {/* Insights e Recomendações - DADOS REAIS */}
-      <Card className="p-6 bg-blue-50 border-blue-200">
+      <Card className="rounded-2xl border-primary/20 bg-primary/5 p-6 shadow-sm">
         <div className="flex items-start gap-3">
           <AlertCircle className="h-5 w-5 text-blue-600 mt-0.5" />
           <div>
@@ -628,7 +710,10 @@ function AgentPerformanceContent() {
             ) : insights && insights.length > 0 ? (
               <ul className="space-y-2 text-sm text-blue-800">
                 {insights.map((insight: string, index: number) => (
-                  <li key={index}>{insight}</li>
+                  <li key={index} className="flex gap-2">
+                    <span aria-hidden="true">•</span>
+                    <span>{insight.replace(/^•\s*/, "")}</span>
+                  </li>
                 ))}
               </ul>
             ) : (
@@ -657,7 +742,7 @@ function AgentPerformanceContent() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <Card className="p-3">
               <p className="text-xs text-muted-foreground">Tickets</p>
               <p className="text-lg font-semibold">
@@ -673,7 +758,13 @@ function AgentPerformanceContent() {
             <Card className="p-3">
               <p className="text-xs text-muted-foreground">Resposta</p>
               <p className="text-lg font-semibold">
-                {(detailsAgent?.avgResponseTime ?? 0).toFixed(1)}min
+                {detailsAgent ? formatResponseTime(detailsAgent) : "—"}
+              </p>
+            </Card>
+            <Card className="p-3">
+              <p className="text-xs text-muted-foreground">Satisfação</p>
+              <p className="text-lg font-semibold">
+                {detailsAgent ? `${detailsAgent.satisfactionRate || 0}%` : "—"}
               </p>
             </Card>
             <Card className="p-3">
@@ -740,12 +831,7 @@ function AgentPerformanceContent() {
                           </Badge>
                         </td>
                         <td className="p-2 text-muted-foreground">
-                          {c.lastMessageAt
-                            ? formatDistanceToNow(new Date(c.lastMessageAt), {
-                                addSuffix: true,
-                                locale: ptBR,
-                              })
-                            : "—"}
+                          {formatLastActive(c.lastMessageAt)}
                         </td>
                       </tr>
                     ))}

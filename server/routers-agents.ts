@@ -19,7 +19,7 @@ import {
   surveyResponses,
 } from "../drizzle/schema";
 import { desc, eq, gte, sql } from "drizzle-orm";
-import type { AgentStats } from '@shared/types/dashboard';
+import type { AgentStats } from "@shared/types/dashboard";
 
 type TimeRange = "7d" | "30d" | "90d" | "all";
 
@@ -64,6 +64,16 @@ function sqlJoinNumbers(ids: number[]) {
   );
 }
 
+/**
+ * Drizzle/MySQL2 raw queries return `[rows, fields]`.
+ * Keep this normalization in one place so raw result envelopes are not
+ * accidentally iterated as if they were result rows.
+ */
+function queryRows<T = any>(result: unknown): T[] {
+  if (!Array.isArray(result)) return [];
+  return (Array.isArray(result[0]) ? result[0] : result) as T[];
+}
+
 function pickPrimaryAgentId(params: {
   assignedTo: number | null;
   lastAgentSenderId: number | null;
@@ -95,33 +105,59 @@ async function computeAgentsWithMetrics(
 
   const conversationIds = convs.map((c: unknown) => c.id);
 
-  // Aggregate customer first message per conversation
-  const firstCustomerRows = await safe<any[]>(
-    "conversation_messages(firstCustomer)",
+  // Chronological customer/agent messages used for accurate response-time samples.
+  // A response sample is created whenever an agent answers a customer who has
+  // not yet received an agent reply. Consecutive agent messages are not counted.
+  const responseMessageRows = await safe<any[]>(
+    "conversation_messages(responseTimes)",
     async () => {
       if (conversationIds.length === 0) return [];
-      // Use the time range as anchor: response time should be computed from the
-      // first customer message inside the range.
       return (await db.execute(sql`
-        SELECT conversation_id AS conversationId,
-               MIN(created_at) AS firstCustomerAt
+        SELECT id,
+               conversation_id AS conversationId,
+               sender_id AS senderId,
+               sender_type AS senderType,
+               created_at AS createdAt
         FROM conversation_messages
-        WHERE sender_type = 'customer'
-          AND conversation_id IN (${sqlJoinNumbers(conversationIds)})
-          ${startDate ? sql`AND created_at >= ${startDate}` : sql``}
-        GROUP BY conversation_id
+        WHERE conversation_id IN (${sqlJoinNumbers(conversationIds)})
+          AND sender_type IN ('customer', 'agent')
+        ORDER BY conversation_id ASC, created_at ASC, id ASC
       `)) as any;
     },
     []
   );
 
-  const firstCustomerAtByConvId = new Map<number, number>();
-  for (const r of firstCustomerRows as any[]) {
-    const conversationId = Number((r as any).conversationId);
-    const ts = (r as any).firstCustomerAt
-      ? new Date((r as any).firstCustomerAt).getTime()
-      : NaN;
-    if (!Number.isNaN(ts)) firstCustomerAtByConvId.set(conversationId, ts);
+  const responseSamplesByAgentId = new Map<number, number[]>();
+  const pendingCustomerAtByConvId = new Map<number, number>();
+  const startDateMs = startDate?.getTime();
+
+  for (const row of queryRows(responseMessageRows)) {
+    const conversationId = Number(row.conversationId);
+    if (!Number.isFinite(conversationId)) continue;
+
+    const createdAt = row.createdAt ? new Date(row.createdAt).getTime() : NaN;
+    if (!Number.isFinite(createdAt)) continue;
+
+    if (row.senderType === "customer") {
+      if (!pendingCustomerAtByConvId.has(conversationId)) {
+        pendingCustomerAtByConvId.set(conversationId, createdAt);
+      }
+      continue;
+    }
+
+    if (row.senderType !== "agent") continue;
+
+    const firstCustomerAt = pendingCustomerAtByConvId.get(conversationId);
+    pendingCustomerAtByConvId.delete(conversationId);
+    if (firstCustomerAt === undefined || createdAt < firstCustomerAt) continue;
+    if (startDateMs !== undefined && createdAt < startDateMs) continue;
+
+    const agentId = Number(row.senderId || 0);
+    if (!agentId) continue;
+    const diffMin = (createdAt - firstCustomerAt) / (1000 * 60);
+    const samples = responseSamplesByAgentId.get(agentId) || [];
+    samples.push(diffMin);
+    responseSamplesByAgentId.set(agentId, samples);
   }
 
   // Aggregate per (conversation, agent) stats for agent messages
@@ -167,16 +203,16 @@ async function computeAgentsWithMetrics(
   // Decide last agent sender per conversation using MAX(lastAgentAt)
   const bestByConv = new Map<number, { senderId: number; lastTs: number }>();
 
-  for (const row of agentStatsRows as any[]) {
-    const conversationId = Number((row as any).conversationId);
-    const senderId = Number((row as any).senderId);
-    const firstAgentAt = (row as any).firstAgentAt
-      ? new Date((row as any).firstAgentAt).getTime()
+  for (const row of queryRows(agentStatsRows)) {
+    const conversationId = Number(row.conversationId);
+    const senderId = Number(row.senderId);
+    const firstAgentAt = row.firstAgentAt
+      ? new Date(row.firstAgentAt).getTime()
       : undefined;
-    const lastAgentAt = (row as any).lastAgentAt
-      ? new Date((row as any).lastAgentAt).getTime()
+    const lastAgentAt = row.lastAgentAt
+      ? new Date(row.lastAgentAt).getTime()
       : undefined;
-    const agentMsgCount = Number((row as any).agentMsgCount || 0);
+    const agentMsgCount = Number(row.agentMsgCount || 0);
 
     statsByConvAgent.set(`${conversationId}:${senderId}`, {
       firstAgentAt,
@@ -254,26 +290,21 @@ async function computeAgentsWithMetrics(
       (c: unknown) => c.status === "open" || c.status === "assigned"
     ).length;
 
-    // Avg response time (min)
-    let sumRespMin = 0;
-    let nResp = 0;
+    // Average agent response time (minutes), across every customer→agent response.
+    const responseSamples = responseSamplesByAgentId.get(a.id) || [];
+    const responseCount = responseSamples.length;
+    const avgResponseTime =
+      responseCount > 0
+        ? responseSamples.reduce((sum, value) => sum + value, 0) / responseCount
+        : 0;
 
     // Message count
     let msgCount = 0;
 
     for (const c of agentConvs) {
-      const firstCustomerAt = firstCustomerAtByConvId.get(c.id);
       const st = statsByConvAgent.get(`${c.id}:${a.id}`);
       if (st?.agentMsgCount) msgCount += st.agentMsgCount;
-      if (!firstCustomerAt || !st?.firstAgentAt) continue;
-      const diffMin = (st.firstAgentAt - firstCustomerAt) / (1000 * 60);
-      if (diffMin > 0 && diffMin < 1440) {
-        sumRespMin += diffMin;
-        nResp += 1;
-      }
     }
-
-    const avgResponseTime = nResp > 0 ? sumRespMin / nResp : 0;
 
     // Avg resolution time (h)
     const resolvedConvs = agentConvs.filter(
@@ -300,7 +331,7 @@ async function computeAgentsWithMetrics(
 
     const badges: string[] = [];
     if (satisfactionRate >= 90) badges.push("🏆 Top Performer");
-    if (avgResponseTime > 0 && avgResponseTime < 5)
+    if (responseCount > 0 && avgResponseTime < 5)
       badges.push("⚡ Resposta Rápida");
     if (resolvedTickets >= 50) badges.push("💪 Produtivo");
     if (activeTickets >= 10) badges.push("📌 Muito Ativo");
@@ -322,6 +353,7 @@ async function computeAgentsWithMetrics(
       avgResolutionTime: Math.round(avgResolutionTime * 10) / 10,
       satisfactionRate: Math.round(satisfactionRate),
       activeTickets,
+      responseCount,
       agentMsgCount: msgCount,
       lastActiveAt: lastActiveAtTs ? new Date(lastActiveAtTs) : null,
       badges,
@@ -336,14 +368,16 @@ async function computeAgentsWithMetrics(
 export const agentsRouter = router({
   list: protectedProcedure
     .input(
-      z.object({
-        page: z.number().min(1).default(1),
-        pageSize: z.number().min(1).max(100).default(20),
-        timeRange: z.enum(["7d", "30d", "90d", "all"]).default("30d"),
-        sortBy: z
-          .enum(["satisfaction", "resolved", "response_time", "active"])
-          .default("satisfaction"),
-      }).optional()
+      z
+        .object({
+          page: z.number().min(1).default(1),
+          pageSize: z.number().min(1).max(100).default(20),
+          timeRange: z.enum(["7d", "30d", "90d", "all"]).default("30d"),
+          sortBy: z
+            .enum(["satisfaction", "resolved", "response_time", "active"])
+            .default("satisfaction"),
+        })
+        .optional()
     )
     .query(async ({ input }): Promise<AgentStats[]> => {
       const db = await getDb();
@@ -351,7 +385,12 @@ export const agentsRouter = router({
 
       // Ensure input is defined, using defaults if not provided
       const safeInput = input ?? {};
-      const { page = 1, pageSize = 20, sortBy = "satisfaction", timeRange = "30d" } = safeInput;
+      const {
+        page = 1,
+        pageSize = 20,
+        sortBy = "satisfaction",
+        timeRange = "30d",
+      } = safeInput;
       const { agentsWithMetrics } = await computeAgentsWithMetrics(db, {
         timeRange,
       });
@@ -362,8 +401,14 @@ export const agentsRouter = router({
             return b.satisfactionRate - a.satisfactionRate;
           case "resolved":
             return b.resolvedTickets - a.resolvedTickets;
-          case "response_time":
+          case "response_time": {
+            const aHasResponses = a.responseCount > 0;
+            const bHasResponses = b.responseCount > 0;
+            if (!aHasResponses && !bHasResponses) return 0;
+            if (!aHasResponses) return 1;
+            if (!bHasResponses) return -1;
             return a.avgResponseTime - b.avgResponseTime;
+          }
           case "active":
             return b.activeTickets - a.activeTickets;
           default:
@@ -484,8 +529,10 @@ export const agentsRouter = router({
         (a: unknown, b: unknown) => b.resolvedTickets - a.resolvedTickets
       );
       const byResponse = [...agentsWithMetrics]
-        .filter((a: unknown) => a.avgResponseTime > 0)
-        .sort((a: unknown, b: unknown) => a.avgResponseTime - b.avgResponseTime);
+        .filter((a: unknown) => a.responseCount > 0)
+        .sort(
+          (a: unknown, b: unknown) => a.avgResponseTime - b.avgResponseTime
+        );
       const bySatisfaction = [...agentsWithMetrics].sort(
         (a: unknown, b: unknown) => b.satisfactionRate - a.satisfactionRate
       );
@@ -571,8 +618,7 @@ export const agentsRouter = router({
       );
 
       const idSet = new Set<number>(assigned.map((c: unknown) => c.id));
-      for (const r of byMsgs as any[])
-        idSet.add(Number((r as any).conversationId));
+      for (const r of queryRows(byMsgs)) idSet.add(Number(r.conversationId));
       const ids = Array.from(idSet);
       if (ids.length === 0) return [];
 
