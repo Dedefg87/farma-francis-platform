@@ -28,6 +28,8 @@ function startDateFromRange(range: TimeRange) {
   const days = parseInt(range, 10);
   const d = new Date();
   d.setDate(d.getDate() - days);
+  // Use start of day (00:00:00) to include the full day
+  d.setHours(0, 0, 0, 0);
   return d;
 }
 
@@ -252,6 +254,20 @@ async function computeAgentsWithMetrics(
     []
   );
 
+  console.log(
+    `[agents] survey_responses in range ${input.timeRange}: ${surveys.length} rows`
+  );
+  const surveysWithAgent = surveys.filter(
+    (s: any) =>
+      Number(s.agentId) &&
+      Number.isFinite(Number(s.rating)) &&
+      Number(s.rating) >= 1 &&
+      Number(s.rating) <= 5
+  );
+  console.log(
+    `[agents] survey_responses with valid agentId+rating: ${surveysWithAgent.length}`
+  );
+
   const surveyAggByAgentId = new Map<
     number,
     { total: number; count: number }
@@ -368,7 +384,12 @@ async function computeAgentsWithMetrics(
     };
   });
 
-  return { agentsWithMetrics, hasSurveyData: surveyAggByAgentId.size > 0 };
+  const hasSurveyData = surveyAggByAgentId.size > 0;
+  const hasAnySurveyInPeriod = surveys.length > 0;
+  console.log(
+    `[agents] agentsWithMetrics: ${agentsWithMetrics.length}, hasSurveyData (with agentId): ${hasSurveyData}, hasAnySurveyInPeriod: ${hasAnySurveyInPeriod}`
+  );
+  return { agentsWithMetrics, hasSurveyData, hasAnySurveyInPeriod };
 }
 
 export const agentsRouter = router({
@@ -522,7 +543,7 @@ export const agentsRouter = router({
       const db = await getDb();
       if (!db) return [];
 
-      const { agentsWithMetrics, hasSurveyData } =
+      const { agentsWithMetrics, hasSurveyData, hasAnySurveyInPeriod } =
         await computeAgentsWithMetrics(db, { timeRange: input.timeRange });
       if (!agentsWithMetrics || agentsWithMetrics.length === 0) {
         return [
@@ -580,8 +601,12 @@ export const agentsRouter = router({
         `• ${activeCount} agente(s) com tickets ativos no momento.`
       );
 
-      if (!hasSurveyData) {
+      if (!hasAnySurveyInPeriod) {
         insights.push("• Satisfação: ainda sem dados de pesquisa no banco.");
+      } else if (!hasSurveyData) {
+        insights.push(
+          "• Satisfação: há pesquisas no período, mas sem agente atribuído."
+        );
       }
 
       return insights;
