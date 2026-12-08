@@ -164,10 +164,12 @@ export default function SystemMonitor() {
   const {
     data: tablesData,
     isLoading: tablesLoading,
+    error: tablesError,
     refetch: refetchTables,
   } = trpc.system.getTableStats.useQuery(undefined, {
     refetchInterval: 60000,
     refetchOnWindowFocus: false,
+    retry: 1,
   });
 
   const {
@@ -742,7 +744,16 @@ export default function SystemMonitor() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {tables.length === 0 ? (
+            {tablesError && (
+              <div className="mb-4 p-4 bg-red-50 border border-red-100 rounded-lg">
+                <p className="text-sm font-medium text-red-800">Erro ao carregar tabelas</p>
+                <p className="text-xs text-red-700 mt-1">{tablesError.message}</p>
+                <Button variant="outline" size="sm" className="mt-2" onClick={() => refetchTables()}>
+                  <RefreshCw className="h-3 w-3 mr-1" /> Tentar novamente
+                </Button>
+              </div>
+            )}
+            {!tablesError && tables.length === 0 ? (
               <div className="text-center py-12">
                 <Database className="h-16 w-16 mx-auto mb-4 opacity-30" />
                 <p className="text-muted-foreground">

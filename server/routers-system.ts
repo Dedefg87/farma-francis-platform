@@ -147,29 +147,56 @@ export const systemRouter = router({
     const db = await getDb();
     if (!db) throw new Error("Database unavailable");
 
-    const rawResult = await db.execute(sql`
-      SELECT 
-        table_name, 
-        ROUND((data_length + index_length) / 1024 / 1024, 2) as size_mb, 
-        table_rows 
-      FROM information_schema.tables 
-      WHERE table_schema = DATABASE() 
-        AND table_name NOT LIKE '\_%' 
-        AND table_name NOT IN ('schema_migrations', 'migrations', '_migrations_applied')
-      ORDER BY (data_length + index_length) DESC
-    `);
+    try {
+      const rawResult = await db.execute(sql`
+        SELECT 
+          table_name, 
+          ROUND((data_length + index_length) / 1024 / 1024, 2) as size_mb, 
+          table_rows 
+        FROM information_schema.tables 
+        WHERE table_schema = DATABASE() 
+          AND table_name NOT LIKE '\_%' 
+          AND table_name NOT IN ('schema_migrations', 'migrations', '_migrations_applied')
+        ORDER BY (data_length + index_length) DESC
+      `);
 
-    const rows = normalizeRows(rawResult);
-    const tables = rows.map((row: any) => {
-      const normalized = normalizeRow(row);
-      return {
-        table_name: normalized.table_name || "unknown",
-        size_mb: Number(normalized.size_mb || 0),
-        table_rows: Number(normalized.table_rows || 0),
-      };
-    });
+      const rows = normalizeRows(rawResult);
+      console.log("[getTableStats] raw rows count:", rows.length);
 
-    return { success: true, tables, timestamp: new Date().toISOString() };
+      const tables = rows.map((row: any) => {
+        const normalized = normalizeRow(row);
+        return {
+          table_name: normalized.table_name || "unknown",
+          size_mb: Number(normalized.size_mb || 0),
+          table_rows: Number(normalized.table_rows || 0),
+        };
+      });
+
+      return { success: true, tables, timestamp: new Date().toISOString() };
+    } catch (error: unknown) {
+      console.error("[getTableStats] Error:", error);
+      // Fallback: try a simpler query without size info
+      try {
+        const fallbackResult = await db.execute(sql`
+          SHOW TABLES
+        `);
+        const rows = normalizeRows(fallbackResult);
+        const tables = rows.map((row: any, idx: number) => ({
+          table_name: String(Object.values(row)[0] || `table_${idx}`),
+          size_mb: 0,
+          table_rows: 0,
+        }));
+        return {
+          success: true,
+          tables,
+          timestamp: new Date().toISOString(),
+          fallback: true,
+        };
+      } catch (fallbackError) {
+        console.error("[getTableStats] Fallback also failed:", fallbackError);
+        throw new Error(`Failed to fetch table stats: ${String(error)}`);
+      }
+    }
   }),
 
   clean: adminProcedure
