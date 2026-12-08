@@ -2,12 +2,14 @@ name: Deploy to Railway
 on:
   push:
     branches: [main]
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    container: ghcr.io/railwayapp/cli:latest
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+      SVC_ID: farma-francis-platform
     steps:
-      - uses: actions/checkout@v3
-      - uses: railwayapp/action@v1
-        with:
-          railway_token: ${{ secrets.RAILWAY_TOKEN }}
-          service: farma-francis-platform
+      - uses: actions/checkout@v4
+      - run: railway up --service=${{ env.SVC_ID }} --detach
