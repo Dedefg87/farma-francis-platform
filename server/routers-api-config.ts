@@ -771,4 +771,431 @@ export const apiConfigRouter = router({
         });
       }
     }),
+
+  // ==================== INSTAGRAM GRAPH API ====================
+
+  /**
+   * Registrar webhook no Instagram Graph API
+   */
+  registerInstagramWebhook: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      businessAccountId: z.string(),
+      webhookUrl: z.string().url(),
+      webhookVerifyToken: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { accessToken, businessAccountId, webhookUrl, webhookVerifyToken } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${businessAccountId}/webhooks`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              callback_url: webhookUrl,
+              verify_token: webhookVerifyToken,
+              fields: ["messages", "messaging_postbacks", "messaging_optins", "message_deliveries", "message_reads"],
+            }),
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao registrar webhook Instagram: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Webhook Instagram registrado com sucesso!",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao registrar webhook Instagram: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Obter informações da conta Instagram Business
+   */
+  getInstagramAccountInfo: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      businessAccountId: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { accessToken, businessAccountId } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${businessAccountId}?fields=id,name,username,instagram_business_account{id,username,name,profile_picture_url,biography,followers_count,follows_count,media_count}`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao buscar info da conta: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        return await response.json();
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao buscar info da conta: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  // ==================== EVOLUTION API ====================
+
+  /**
+   * Gerar Pairing Code Evolution API (alternativa ao QR)
+   */
+  generateEvolutionPairingCode: adminProcedure
+    .input(z.object({
+      apiUrl: z.string(),
+      apiKey: z.string(),
+      instanceName: z.string(),
+      phoneNumber: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { apiUrl, apiKey, instanceName, phoneNumber } = input;
+        const cleanApiUrl = apiUrl.replace(/\/$/, "");
+        const cleanPhone = phoneNumber.replace(/\D/g, "").replace(/^55/, "");
+        const fullPhone = cleanPhone.length === 10 ? `55${cleanPhone}` : cleanPhone;
+
+        const response = await fetch(
+          `${cleanApiUrl}/instance/connect/${instanceName}?number=${fullPhone}`,
+          {
+            method: "GET",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: apiKey,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao gerar pairing code: ${response.status} - ${errorText}`,
+          });
+        }
+
+        const data = await response.json();
+        const pairingCode = data?.pairingCode || data?.code;
+
+        if (!pairingCode) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Pairing code não retornado pela Evolution API",
+          });
+        }
+
+        return {
+          success: true,
+          pairingCode,
+          instanceName,
+          phoneNumber: fullPhone,
+          expiresIn: 300,
+          message: "Pairing code gerado! Digite no WhatsApp: Dispositivos vinculados → Vincular com número de telefone",
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao gerar pairing code Evolution: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Verificar status da instância Evolution API
+   */
+  getEvolutionInstanceStatus: adminProcedure
+    .input(z.object({
+      apiUrl: z.string(),
+      apiKey: z.string(),
+      instanceName: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { apiUrl, apiKey, instanceName } = input;
+        const cleanApiUrl = apiUrl.replace(/\/$/, "");
+
+        const response = await fetch(
+          `${cleanApiUrl}/instance/connectionStatus/${instanceName}`,
+          {
+            method: "GET",
+            headers: {
+              apikey: apiKey,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Instância não encontrada ou erro na API",
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          instanceName,
+          connected: data?.state === "open" || data?.connected === true,
+          state: data?.state || "unknown",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao verificar status: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Desconectar instância Evolution API
+   */
+  disconnectEvolutionInstance: adminProcedure
+    .input(z.object({
+      apiUrl: z.string(),
+      apiKey: z.string(),
+      instanceName: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { apiUrl, apiKey, instanceName } = input;
+        const cleanApiUrl = apiUrl.replace(/\/$/, "");
+
+        const response = await fetch(
+          `${cleanApiUrl}/instance/logout/${instanceName}`,
+          {
+            method: "DELETE",
+            headers: {
+              apikey: apiKey,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Erro ao desconectar instância",
+          });
+        }
+
+        return {
+          success: true,
+          message: "Instância desconectada! Agora você pode gerar um novo QR Code ou Pairing Code.",
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao desconectar: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  // ==================== TELEGRAM ====================
+
+  /**
+   * Configurar webhook do Telegram
+   */
+  setTelegramWebhook: adminProcedure
+    .input(z.object({
+      botToken: z.string(),
+      webhookUrl: z.string().url(),
+      secretToken: z.string().optional(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { botToken, webhookUrl, secretToken } = input;
+
+        const response = await fetch(
+          `https://api.telegram.org/bot${botToken}/setWebhook`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              url: webhookUrl,
+              secret_token: secretToken,
+              max_connections: 40,
+              allowed_updates: ["message", "callback_query", "edited_message", "channel_post"],
+            }),
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao configurar webhook: ${error.description || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Webhook Telegram configurado com sucesso!",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao configurar webhook: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Obter informações do webhook Telegram
+   */
+  getTelegramWebhookInfo: adminProcedure
+    .input(z.object({
+      botToken: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { botToken } = input;
+
+        const response = await fetch(
+          `https://api.telegram.org/bot${botToken}/getWebhookInfo`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao buscar info do webhook: ${error.description || "Falha desconhecida"}`,
+          });
+        }
+
+        return await response.json();
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao buscar info do webhook: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Remover webhook do Telegram
+   */
+  deleteTelegramWebhook: adminProcedure
+    .input(z.object({
+      botToken: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { botToken } = input;
+
+        const response = await fetch(
+          `https://api.telegram.org/bot${botToken}/deleteWebhook`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao remover webhook: ${error.description || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Webhook Telegram removido com sucesso!",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao remover webhook: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Obter informações do bot Telegram
+   */
+  getTelegramBotInfo: adminProcedure
+    .input(z.object({
+      botToken: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { botToken } = input;
+
+        const response = await fetch(
+          `https://api.telegram.org/bot${botToken}/getMe`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao buscar info do bot: ${error.description || "Falha desconhecida"}`,
+          });
+        }
+
+        return await response.json();
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao buscar info do bot: ${(error as Error).message}`,
+        });
+      }
+    }),
 });

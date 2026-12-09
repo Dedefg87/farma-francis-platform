@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Loader2, Check, X, Phone, Instagram, Zap, QrCode, Send, FileText, Wifi, AlertTriangle, Shield, RefreshCw, Plus } from "lucide-react";
+import { Loader2, Check, X, Phone, Instagram, Zap, QrCode, Send, FileText, Wifi, AlertTriangle, Shield, RefreshCw, Plus, Info, WifiOff, Link2 } from "lucide-react";
 import QrCodeModal from "@/components/QrCodeModal";
 
 interface APIIntegrationTabProps {
@@ -100,6 +100,54 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
     onSuccess: d => toast.success(d.message, { description: d.data ? `@${d.data.botUsername}` : undefined }),
     onError: e => toast.error(`Erro: ${e.message}`),
   });
+
+  // ==================== INSTAGRAM SPECIFIC MUTATIONS ====================
+  const registerInstagramWebhook = trpc.apiConfig.registerInstagramWebhook.useMutation({
+    onSuccess: d => toast.success(d.message),
+    onError: e => toast.error(`Erro: ${e.message}`),
+  });
+
+  const getInstagramAccountInfo = trpc.apiConfig.getInstagramAccountInfo.useQuery(
+    { enabled: false },
+    { refetchOnWindowFocus: false }
+  );
+
+  // ==================== EVOLUTION SPECIFIC MUTATIONS ====================
+  const generateEvolutionPairingCode = trpc.apiConfig.generateEvolutionPairingCode.useMutation({
+    onSuccess: d => toast.success(d.message, { description: d.pairingCode ? `Código: ${d.pairingCode}` : undefined }),
+    onError: e => toast.error(`Erro: ${e.message}`),
+  });
+
+  const getEvolutionInstanceStatus = trpc.apiConfig.getEvolutionInstanceStatus.useQuery(
+    { enabled: false },
+    { refetchOnWindowFocus: false }
+  );
+
+  const disconnectEvolutionInstance = trpc.apiConfig.disconnectEvolutionInstance.useMutation({
+    onSuccess: () => { toast.success("Instância desconectada!"); utils.apiConfig.getEvolutionInstanceStatus.invalidate(); },
+    onError: e => toast.error(`Erro: ${e.message}`),
+  });
+
+  // ==================== TELEGRAM SPECIFIC MUTATIONS ====================
+  const setTelegramWebhookMut = trpc.apiConfig.setTelegramWebhook.useMutation({
+    onSuccess: d => toast.success(d.message),
+    onError: e => toast.error(`Erro: ${e.message}`),
+  });
+
+  const getTelegramWebhookInfo = trpc.apiConfig.getTelegramWebhookInfo.useQuery(
+    { enabled: false },
+    { refetchOnWindowFocus: false }
+  );
+
+  const deleteTelegramWebhook = trpc.apiConfig.deleteTelegramWebhook.useMutation({
+    onSuccess: () => { toast.success("Webhook removido!"); utils.apiConfig.getTelegramWebhookInfo.invalidate(); },
+    onError: e => toast.error(`Erro: ${e.message}`),
+  });
+
+  const getTelegramBotInfo = trpc.apiConfig.getTelegramBotInfo.useQuery(
+    { enabled: false },
+    { refetchOnWindowFocus: false }
+  );
 
   // ==================== META SPECIFIC MUTATIONS ====================
   const registerWebhook = trpc.apiConfig.registerWebhook.useMutation({
@@ -250,6 +298,77 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
   const handleTestTelegram = () => {
     if (!telegramBotToken) return toast.error("Preencha Bot Token");
     testTelegram.mutate({ integrationType: "telegram", accessToken: telegramBotToken });
+  };
+
+  // ==================== INSTAGRAM HANDLERS ====================
+  const handleRegisterInstagramWebhook = () => {
+    if (!instagramToken || !instagramAccountId || !instagramWebhook || !instagramVerifyToken) {
+      return toast.error("Preencha token, Account ID, Webhook URL e Verify Token");
+    }
+    registerInstagramWebhook.mutate({
+      accessToken: instagramToken,
+      businessAccountId: instagramAccountId,
+      webhookUrl: instagramWebhook,
+      webhookVerifyToken: instagramVerifyToken
+    });
+  };
+
+  const handleGetInstagramAccountInfo = () => {
+    if (!instagramToken || !instagramAccountId) return toast.error("Preencha token e Account ID");
+    getInstagramAccountInfo.refetch();
+  };
+
+  // ==================== EVOLUTION HANDLERS ====================
+  const handleGenerateEvolutionPairingCode = () => {
+    if (!evolutionApiUrl || !evolutionApiKey || !evolutionInstanceName) return toast.error("Preencha todos campos");
+    const phone = prompt("Digite o número do WhatsApp (ex: 5511999999999):");
+    if (!phone) return;
+    generateEvolutionPairingCode.mutate({
+      apiUrl: evolutionApiUrl,
+      apiKey: evolutionApiKey,
+      instanceName: evolutionInstanceName,
+      phoneNumber: phone
+    });
+  };
+
+  const handleGetEvolutionInstanceStatus = () => {
+    if (!evolutionApiUrl || !evolutionApiKey || !evolutionInstanceName) return toast.error("Preencha todos campos");
+    getEvolutionInstanceStatus.refetch();
+  };
+
+  const handleDisconnectEvolutionInstance = () => {
+    if (!evolutionApiUrl || !evolutionApiKey || !evolutionInstanceName) return toast.error("Preencha todos campos");
+    if (!confirm("Desconectar a instância? Isso removerá a conexão atual.")) return;
+    disconnectEvolutionInstance.mutate({
+      apiUrl: evolutionApiUrl,
+      apiKey: evolutionApiKey,
+      instanceName: evolutionInstanceName
+    });
+  };
+
+  // ==================== TELEGRAM HANDLERS ====================
+  const handleSetTelegramWebhook = () => {
+    if (!telegramBotToken || !telegramWebhook) return toast.error("Preencha Bot Token e Webhook URL");
+    setTelegramWebhookMut.mutate({
+      botToken: telegramBotToken,
+      webhookUrl: telegramWebhook
+    });
+  };
+
+  const handleGetTelegramWebhookInfo = () => {
+    if (!telegramBotToken) return toast.error("Preencha Bot Token");
+    getTelegramWebhookInfo.refetch();
+  };
+
+  const handleDeleteTelegramWebhook = () => {
+    if (!telegramBotToken) return toast.error("Preencha Bot Token");
+    if (!confirm("Remover webhook do Telegram?")) return;
+    deleteTelegramWebhook.mutate({ botToken: telegramBotToken });
+  };
+
+  const handleGetTelegramBotInfo = () => {
+    if (!telegramBotToken) return toast.error("Preencha Bot Token");
+    getTelegramBotInfo.refetch();
   };
 
   // ==================== TEMPLATE HANDLERS ====================
@@ -435,12 +554,18 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
                       <Label className={labelClass}>App Secret</Label>
                       <Input type="password" placeholder="app-secret" value={instagramAppSecret} onChange={e => setInstagramAppSecret(e.target.value)} className={inputClass} />
                     </div>
-                    <div className="flex gap-2 pt-2">
+                    <div className="flex flex-wrap gap-2 pt-2">
                       <Button size="sm" onClick={handleSaveInstagram} disabled={saveInstagram.isPending} className="h-7 text-xs">
                         {saveInstagram.isPending ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null} Salvar
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleTestInstagram} disabled={testInstagram.isPending} className="h-7 text-xs">
                         Testar
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleRegisterInstagramWebhook} disabled={registerInstagramWebhook.isPending} className="h-7 text-xs">
+                        <Wifi className="w-3 h-3 mr-1" /> Registrar Webhook
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleGetInstagramAccountInfo} disabled={getInstagramAccountInfo.isFetching} className="h-7 text-xs">
+                        <Info className="w-3 h-3 mr-1" /> Info Conta
                       </Button>
                     </div>
                   </>
@@ -476,7 +601,7 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
                       <Label className={labelClass}>Instance Name *</Label>
                       <Input placeholder="main" value={evolutionInstanceName} onChange={e => setEvolutionInstanceName(e.target.value)} className={inputClass} />
                     </div>
-                    <div className="flex gap-2 pt-2">
+                    <div className="flex flex-wrap gap-2 pt-2">
                       <Button size="sm" onClick={handleSaveEvolution} disabled={saveEvolution.isPending} className="h-7 text-xs">
                         {saveEvolution.isPending ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null} Salvar
                       </Button>
@@ -485,6 +610,15 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleOpenQrModal} disabled={!evolutionApiUrl || !evolutionApiKey || !evolutionInstanceName} className="h-7 text-xs">
                         <QrCode className="w-3 h-3 mr-1" /> QR Code
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleGenerateEvolutionPairingCode} disabled={generateEvolutionPairingCode.isPending} className="h-7 text-xs">
+                        <Link2 className="w-3 h-3 mr-1" /> Pairing Code
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleGetEvolutionInstanceStatus} disabled={getEvolutionInstanceStatus.isFetching} className="h-7 text-xs">
+                        <Info className="w-3 h-3 mr-1" /> Status
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleDisconnectEvolutionInstance} disabled={disconnectEvolutionInstance.isPending} className="h-7 text-xs text-red-600 border-red-300">
+                        <WifiOff className="w-3 h-3 mr-1" /> Desconectar
                       </Button>
                     </div>
                   </>
@@ -516,12 +650,24 @@ export function APIIntegrationTab({ darkMode }: APIIntegrationTabProps) {
                       <Label className={labelClass}>Webhook URL (opcional)</Label>
                       <Input placeholder="/api/webhooks/telegram" value={telegramWebhook} onChange={e => setTelegramWebhook(e.target.value)} className={inputClass} />
                     </div>
-                    <div className="flex gap-2 pt-2">
+                    <div className="flex flex-wrap gap-2 pt-2">
                       <Button size="sm" onClick={handleSaveTelegram} disabled={saveTelegram.isPending} className="h-7 text-xs">
                         {saveTelegram.isPending ? <Loader2 className="w-3 h-3 mr-1 animate-spin" /> : null} Salvar
                       </Button>
                       <Button size="sm" variant="outline" onClick={handleTestTelegram} disabled={testTelegram.isPending} className="h-7 text-xs">
                         Testar
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleSetTelegramWebhook} disabled={setTelegramWebhookMut.isPending} className="h-7 text-xs">
+                        <Wifi className="w-3 h-3 mr-1" /> Configurar Webhook
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleGetTelegramWebhookInfo} disabled={getTelegramWebhookInfo.isFetching} className="h-7 text-xs">
+                        <Info className="w-3 h-3 mr-1" /> Info Webhook
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleDeleteTelegramWebhook} disabled={deleteTelegramWebhook.isPending} className="h-7 text-xs text-red-600 border-red-300">
+                        <Link2 className="w-3 h-3 mr-1" /> Remover Webhook
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={handleGetTelegramBotInfo} disabled={getTelegramBotInfo.isFetching} className="h-7 text-xs">
+                        <Info className="w-3 h-3 mr-1" /> Info Bot
                       </Button>
                     </div>
                   </>
