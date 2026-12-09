@@ -429,7 +429,8 @@ router.get("/whatsapp", async (req: Request, res: Response) => {
 
 /**
  * WhatsApp Webhook Message Handler (POST)
- * Receives incoming messages from WhatsApp Business API
+ * Receives incoming messages from WhatsApp Business API (Meta Official)
+ * Supports: messages, statuses, contacts
  */
 router.post("/whatsapp", async (req: Request, res: Response) => {
   try {
@@ -455,12 +456,15 @@ router.post("/whatsapp", async (req: Request, res: Response) => {
       console.log("[WhatsApp Webhook] Signature validated successfully");
     }
 
-    // Acknowledge receipt immediately
+    // Acknowledge receipt immediately (Meta requires 200 OK within 20s)
     res.status(200).send("EVENT_RECEIVED");
 
-    // Handler antigo desativado — Evolution API usa /evolution
-    // processWhatsAppWebhook(body) — DESATIVADO para evitar duplicação
-    console.log("[WhatsApp Webhook] ⛔ Handler antigo desativado — usando /evolution");
+    // Process asynchronously to not block webhook response
+    setImmediate(() => {
+      processMetaWhatsAppWebhook(body).catch((err) => {
+        console.error("[Meta WhatsApp Webhook] Background processing error:", err);
+      });
+    });
   } catch (error) {
     console.error("[WhatsApp Webhook] Handler error:", error);
     res.status(500).send("Internal server error");
@@ -1004,6 +1008,285 @@ async function processWhatsAppWebhook(body: unknown) {
     }
   } catch (error) {
     console.error("[WhatsApp] Processing error:", error);
+    throw error;
+  }
+}
+
+/**
+ * Process Meta WhatsApp Business API webhook payload
+ * Handles: messages (inbound), statuses (delivery/read), contacts (profile updates)
+ */
+async function processMetaWhatsAppWebhook(body: unknown) {
+  try {
+    const db = await getDb();
+    if (!db) {
+      throw new Error("Database not available");
+    }
+
+    // Meta webhook structure:
+    // body.entry[].changes[].value.{messages, statuses, contacts}[]
+    if (!body.entry || !Array.isArray(body.entry)) {
+      console.log("[Meta WhatsApp] No entries in payload");
+      return;
+    }
+
+    for (const entry of body.entry) {
+      const changes = entry.changes;
+      if (!changes || !Array.isArray(changes)) continue;
+
+      for (const change of changes) {
+        const value = change.value;
+        if (!value) continue;
+
+        const phoneNumberId = value.metadata?.phone_number_id;
+        const displayPhoneNumber = value.metadata?.display_phone_number;
+
+        // ==========================================
+        // 1. PROCESS INBOUND MESSAGES
+        // ==========================================
+        if (value.messages && Array.isArray(value.messages)) {
+          const messages = value.messages;
+          const contacts = value.contacts || [];
+
+          for (const message of messages) {
+            const messageId = message.id;
+            const from = message.from;
+            const timestamp = parseInt(message.timestamp, 10);
+            const type = message.type;
+
+            // Get sender name from contacts array
+            const contact = contacts.find((c: unknown) => c.wa_id === from);
+            const fromName = contact?.profile?.name || null;
+
+            // Check for duplicate
+            const existing = await getReceivedMessageByExternalId(messageId, "whatsapp");
+            if (existing) {
+              console.log(`[Meta WhatsApp] Duplicate message ${messageId} ignored`);
+              continue;
+            }
+
+            // Save to received_messages (idempotent)
+            try {
+              await db.insert(receivedMessages).values({
+                provider: "whatsapp",
+                externalId: messageId,
+                remoteJid: `${from}@s.whatsapp.net`,
+                fromNumber: from,
+                fromName,
+                messageType: [
+                  "text", "image", "audio", "video", "document",
+                  "location", "contact", "sticker", "reaction",
+                  "order", "interactive", "button", "system"
+                ].includes(type) ? type : "unknown",
+                messageText: null, // Will be set per type below
+                mediaUrl: null,
+                mediaId: null,
+                mimeType: null,
+                caption: null,
+                latitude: null,
+                longitude: null,
+                timestamp,
+                rawPayload: JSON.stringify(message),
+                processed: 0,
+              });
+            } catch (e: unknown) {
+              if (!String(e).includes('Duplicate entry') && !String(e).includes('already exists')) {
+                throw e;
+              }
+              console.log(`[Meta WhatsApp] Duplicate message ${messageId} ignored (onConflict)`);
+            }
+
+            // Extract content based on type
+            let messageText: string | null = null;
+            let mediaUrl: string | null = null;
+            let mediaId: string | null = null;
+            let mimeType: string | null = null;
+            let caption: string | null = null;
+            let latitude: string | null = null;
+            let longitude: string | null = null;
+            let fileName: string | null = null;
+            let fileSize: number | null = null;
+
+            switch (type) {
+              case "text":
+                messageText = message.text?.body || null;
+                break;
+              case "image":
+                mediaId = message.image?.id || null;
+                caption = message.image?.caption || null;
+                mimeType = message.image?.mime_type || null;
+                fileName = message.image?.file_name || null;
+                fileSize = message.image?.file_size ? parseInt(message.image.file_size) : null;
+                break;
+              case "audio":
+                mediaId = message.audio?.id || null;
+                mimeType = message.audio?.mime_type || null;
+                fileName = message.audio?.file_name || null;
+                fileSize = message.audio?.file_size ? parseInt(message.audio.file_size) : null;
+                break;
+              case "video":
+                mediaId = message.video?.id || null;
+                caption = message.video?.caption || null;
+                mimeType = message.video?.mime_type || null;
+                fileName = message.video?.file_name || null;
+                fileSize = message.video?.file_size ? parseInt(message.video.file_size) : null;
+                break;
+              case "document":
+                mediaId = message.document?.id || null;
+                caption = message.document?.caption || null;
+                mimeType = message.document?.mime_type || null;
+                fileName = message.document?.file_name || null;
+                fileSize = message.document?.file_size ? parseInt(message.document.file_size) : null;
+                break;
+              case "location":
+                latitude = message.location?.latitude?.toString() || null;
+                longitude = message.location?.longitude?.toString() || null;
+                break;
+              case "sticker":
+                mediaId = message.sticker?.id || null;
+                mimeType = message.sticker?.mime_type || null;
+                fileName = message.sticker?.file_name || null;
+                fileSize = message.sticker?.file_size ? parseInt(message.sticker.file_size) : null;
+                break;
+              case "reaction":
+                messageText = message.reaction?.emoji || null;
+                // Could update original message with reaction here
+                break;
+              case "contact":
+                messageText = JSON.stringify(message.contacts || []);
+                break;
+              case "interactive":
+                // Button reply, list reply, etc.
+                if (message.interactive?.type === "button_reply") {
+                  messageText = message.interactive.button_reply?.title || message.interactive.button_reply?.id || null;
+                } else if (message.interactive?.type === "list_reply") {
+                  messageText = message.interactive.list_reply?.title || message.interactive.list_reply?.id || null;
+                }
+                break;
+              case "order":
+                messageText = JSON.stringify(message.order || {});
+                break;
+              case "system":
+                messageText = message.system?.body || null;
+                break;
+              default:
+                console.log(`[Meta WhatsApp] Unknown message type: ${type}`);
+            }
+
+            // Check if survey response (single digit 1-5)
+            const isPossibleSurveyResponse =
+              type === "text" && messageText && /^\s*[1-5]\s*$/.test(messageText.trim());
+
+            if (!isPossibleSurveyResponse) {
+              // Insert into conversation_messages for chat UI
+              await ingestInboundConversationMessage({
+                provider: "whatsapp",
+                fromNumber: from,
+                fromName,
+                messageType: [
+                  "text", "image", "audio", "video", "document",
+                  "location", "contact", "sticker", "reaction",
+                  "interactive", "order", "system"
+                ].includes(type) ? type : "unknown",
+                messageText,
+                caption,
+                mediaUrl,
+                mediaId,
+                mimeType,
+                fileName,
+                fileSize,
+                externalId: messageId,
+                createdAt: new Date(),
+              });
+              console.log(`[Meta WhatsApp] Saved message ${messageId} from ${from} to conversation`);
+            } else {
+              console.log(`[Meta WhatsApp] Message ${messageId} from ${from} appears to be a survey response`);
+            }
+          }
+        }
+
+        // ==========================================
+        // 2. PROCESS MESSAGE STATUSES (sent/delivered/read/failed)
+        // ==========================================
+        if (value.statuses && Array.isArray(value.statuses)) {
+          for (const status of value.statuses) {
+            const statusMessageId = status.id;
+            const statusType = status.status; // sent, delivered, read, failed
+            const statusTimestamp = parseInt(status.timestamp, 10);
+            const recipientId = status.recipient_id;
+            const conversationId = status.conversation?.id;
+
+            console.log(`[Meta WhatsApp] Status update: ${statusMessageId} -> ${statusType}`);
+
+            // Update conversation_messages status
+            try {
+              const { conversationMessages } = await import("../drizzle/schema");
+              const { eq } = await import("drizzle-orm");
+
+              // Find message by externalId
+              const msg = await db.query.conversationMessages.findFirst({
+                where: (cm, { eq }) => eq(cm.externalId, statusMessageId),
+              });
+
+              if (msg) {
+                await db.update(conversationMessages)
+                  .set({
+                    // Store status in metadata or add status column if needed
+                    metadata: JSON.stringify({
+                      ...(typeof msg.metadata === 'string' ? JSON.parse(msg.metadata) : msg.metadata || {}),
+                      metaStatus: statusType,
+                      metaStatusTimestamp: statusTimestamp,
+                      metaRecipientId: recipientId,
+                    }),
+                  })
+                  .where(eq(conversationMessages.id, msg.id));
+                console.log(`[Meta WhatsApp] Updated message ${msg.id} status to ${statusType}`);
+              }
+            } catch (statusErr) {
+              console.error("[Meta WhatsApp] Failed to update message status:", statusErr);
+            }
+
+            // If failed, log error details
+            if (statusType === "failed" && status.errors) {
+              console.error(`[Meta WhatsApp] Message failed: ${statusMessageId}`, status.errors);
+            }
+          }
+        }
+
+        // ==========================================
+        // 3. PROCESS CONTACTS (profile updates)
+        // ==========================================
+        if (value.contacts && Array.isArray(value.contacts)) {
+          for (const contact of value.contacts) {
+            const waId = contact.wa_id;
+            const profileName = contact.profile?.name;
+
+            if (waId && profileName) {
+              // Update customer name if we have this contact
+              try {
+                const { customers } = await import("../drizzle/schema");
+                const { eq } = await import("drizzle-orm");
+                
+                const existingCustomer = await db.query.customers.findFirst({
+                  where: (c, { eq }) => eq(c.phone, waId),
+                });
+                
+                if (existingCustomer && (!existingCustomer.name || existingCustomer.name !== profileName)) {
+                  await db.update(customers)
+                    .set({ name: profileName })
+                    .where(eq(customers.id, existingCustomer.id));
+                  console.log(`[Meta WhatsApp] Updated customer ${existingCustomer.id} name to ${profileName}`);
+                }
+              } catch (contactErr) {
+                console.error("[Meta WhatsApp] Failed to update contact:", contactErr);
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch (error) {
+    console.error("[Meta WhatsApp] Processing error:", error);
     throw error;
   }
 }

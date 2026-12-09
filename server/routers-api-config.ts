@@ -477,4 +477,298 @@ export const apiConfigRouter = router({
         });
       }
     }),
+
+  /**
+   * Registrar webhook na Meta (WhatsApp Business API)
+   */
+  registerWebhook: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      phoneNumberId: z.string(),
+      webhookUrl: z.string().url(),
+      webhookVerifyToken: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { accessToken, phoneNumberId, webhookUrl, webhookVerifyToken } = input;
+
+        // Registrar webhook via Meta Graph API
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${phoneNumberId}/webhooks`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              callback_url: webhookUrl,
+              verify_token: webhookVerifyToken,
+              fields: ["messages", "statuses", "contacts"],
+            }),
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao registrar webhook: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Webhook registrado com sucesso na Meta!",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao registrar webhook: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Listar templates do WhatsApp Business API
+   */
+  getTemplates: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      businessAccountId: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { accessToken, businessAccountId } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${businessAccountId}/message_templates?fields=id,name,category,language,status,components`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao buscar templates: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return data.data || [];
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao buscar templates: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Criar template no WhatsApp Business API
+   */
+  createTemplate: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      businessAccountId: z.string(),
+      name: z.string().regex(/^[a-z0-9_]+$/, "Nome deve ser snake_case: apenas letras minúsculas, números e underscore"),
+      category: z.enum(["MARKETING", "UTILITY", "AUTHENTICATION"]),
+      language: z.string().default("pt_BR"),
+      components: z.array(z.object({
+        type: z.enum(["HEADER", "BODY", "FOOTER", "BUTTONS"]),
+        format: z.enum(["TEXT", "IMAGE", "VIDEO", "DOCUMENT", "LOCATION"]).optional(),
+        text: z.string().optional(),
+        buttons: z.array(z.object({
+          type: z.enum(["QUICK_REPLY", "URL", "PHONE_NUMBER", "COPY_CODE"]),
+          text: z.string(),
+          url: z.string().optional(),
+          phone_number: z.string().optional(),
+        })).optional(),
+      })),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { accessToken, businessAccountId, ...templateData } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${businessAccountId}/message_templates`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(templateData),
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao criar template: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          message: "Template criado com sucesso! Aguarde aprovação da Meta.",
+          data,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao criar template: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Excluir template do WhatsApp Business API
+   */
+  deleteTemplate: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      businessAccountId: z.string(),
+      name: z.string(),
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { accessToken, businessAccountId, name } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${businessAccountId}/message_templates?name=${encodeURIComponent(name)}`,
+          {
+            method: "DELETE",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao excluir template: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        return {
+          success: true,
+          message: "Template excluído com sucesso!",
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao excluir template: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Obter qualidade do número (Phone Quality) - Meta
+   */
+  getPhoneQuality: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      phoneNumberId: z.string(),
+    }))
+    .query(async ({ input }) => {
+      try {
+        const { accessToken, phoneNumberId } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${phoneNumberId}?fields=display_phone_number,quality_rating,verified_name`,
+          {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao buscar qualidade: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          displayPhoneNumber: data.display_phone_number,
+          qualityRating: data.quality_rating, // GREEN, YELLOW, RED
+          verifiedName: data.verified_name,
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao buscar qualidade: ${(error as Error).message}`,
+        });
+      }
+    }),
+
+  /**
+   * Gerar Pairing Code Meta (alternativa ao QR Code)
+   */
+  generatePairingCode: adminProcedure
+    .input(z.object({
+      accessToken: z.string(),
+      phoneNumberId: z.string(),
+      phoneNumber: z.string(), // E.164 format without +, ex: 5511999999999
+    }))
+    .mutation(async ({ input }) => {
+      try {
+        const { accessToken, phoneNumberId, phoneNumber } = input;
+
+        const response = await fetch(
+          `https://graph.facebook.com/v18.0/${phoneNumberId}/pairing_code`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              phone_number: phoneNumber,
+            }),
+          }
+        );
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Erro ao gerar pairing code: ${error.error?.message || "Falha desconhecida"}`,
+          });
+        }
+
+        const data = await response.json();
+        return {
+          success: true,
+          pairingCode: data.pairing_code,
+          expiresIn: data.expires_in, // seconds
+          message: "Pairing code gerado! Digite no WhatsApp: Dispositivos vinculados → Vincular com número de telefone",
+        };
+      } catch (error) {
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Erro ao gerar pairing code: ${(error as Error).message}`,
+        });
+      }
+    }),
 });

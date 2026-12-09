@@ -1457,3 +1457,199 @@ export async function sendReaction(params: { to: string; messageId: string; remo
   const result = await response.json();
   return result;
 }
+
+/**
+ * Send a template message via WhatsApp Business API (Meta Official)
+ * Required for messages outside 24h window
+ */
+export async function sendWhatsAppTemplate(params: {
+  to: string;
+  templateName: string;
+  languageCode?: string; // default: pt_BR
+  components?: Array<{
+    type: "HEADER" | "BODY" | "FOOTER" | "BUTTON";
+    parameters: Array<{
+      type: "TEXT" | "CURRENCY" | "DATE_TIME" | "IMAGE" | "VIDEO" | "DOCUMENT";
+      text?: string;
+      currency?: { fallback_value: string; code: string; amount_1000: number };
+      date_time?: { fallback_value: string };
+      image?: { link: string };
+      video?: { link: string };
+      document?: { link: string; filename: string };
+    }>;
+  }>;
+  senderId?: string | number;
+  senderName?: string;
+  senderPosition?: string;
+}) {
+  const db = await getDb();
+  if (!db) throw new Error("Database not available");
+
+  const { configData } = await getIntegrationConfig("whatsapp_business");
+  const token = configData.accessToken;
+  const phoneNumberId = configData.phoneNumberId;
+
+  if (!token || !phoneNumberId) {
+    throw new Error("WhatsApp Business API not configured (missing accessToken or phoneNumberId)");
+  }
+
+  const body = {
+    messaging_product: "whatsapp",
+    to: normalizeWhatsAppNumber(params.to),
+    type: "template",
+    template: {
+      name: params.templateName,
+      language: {
+        code: params.languageCode || "pt_BR",
+        policy: "deterministic",
+      },
+      components: params.components || [],
+    },
+  };
+
+  const response = await fetch(
+    `https://graph.facebook.com/v18.0/${phoneNumberId}/messages`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }
+  );
+
+  if (!response.ok) {
+    const error = await response.json();
+    console.error("[sendWhatsAppTemplate] Meta API error:", error);
+    throw new Error(`WhatsApp Template error: ${response.status} - ${error.error?.message || "Unknown error"}`);
+  }
+
+  const result = await response.json();
+  const messageId = result.messages?.[0]?.id;
+
+  // Build message text for conversation display
+  let displayText = `[Template: ${params.templateName}]`;
+  if (params.components) {
+    const bodyComp = params.components.find(c => c.type === "BODY");
+    if (bodyComp?.parameters) {
+      displayText = bodyComp.parameters.map(p => p.text || "").join(" ");
+    }
+  }
+
+  // Save to messages table
+  await db.insert(messages).values({
+    channel: "whatsapp",
+    direction: "outbound",
+    content: displayText,
+    messageId,
+    status: "sent",
+    metadata: JSON.stringify({
+      templateName: params.templateName,
+      language: params.languageCode || "pt_BR",
+      components: params.components,
+    }),
+  });
+
+  // Save to conversation_messages
+  await ingestOutboundConversationMessage({
+    provider: "whatsapp",
+    toNumber: params.to,
+    fromUserId: params.senderId ?? 1,
+    fromUserName: params.senderName || null,
+    fromUserPosition: params.senderPosition || null,
+    messageType: "template",
+    messageText: displayText,
+    externalId: messageId,
+  });
+
+  return { success: true, messageId, to: params.to };
+}
+
+/**
+ * Download media from Meta WhatsApp Business API
+ * Meta media URLs require Authorization header with access token
+ */
+export async function downloadMetaMedia(params: {
+  mediaId: string;
+  accessToken: string;
+  mimeType?: string;
+}): Promise<{ buffer: Buffer; mimeType: string }> {
+  const url = `https://graph.facebook.com/v18.0/${params.mediaId}`;
+
+  // First, get media URL
+  const metadataResponse = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+    },
+  });
+
+  if (!metadataResponse.ok) {
+    const error = await metadataResponse.json();
+    throw new Error(`Failed to get media metadata: ${metadataResponse.status} - ${error.error?.message}`);
+  }
+
+  const metadata = await metadataResponse.json();
+  const mediaUrl = metadata.url;
+  const mimeType = metadata.mime_type || params.mimeType || "application/octet-stream";
+
+  if (!mediaUrl) {
+    throw new Error("Media URL not found in metadata");
+  }
+
+  // Download the actual media
+  const mediaResponse = await fetch(mediaUrl, {
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+    },
+  });
+
+  if (!mediaResponse.ok) {
+    const error = await mediaResponse.text();
+    throw new Error(`Failed to download media: ${mediaResponse.status} - ${error}`);
+  }
+
+  const arrayBuffer = await mediaResponse.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
+
+  return { buffer, mimeType };
+}
+
+/**
+ * Upload media to Meta WhatsApp Business API
+ * Returns media ID that can be used in template components or messages
+ */
+export async function uploadMediaToMeta(params: {
+  buffer: Buffer;
+  mimeType: string;
+  accessToken: string;
+  phoneNumberId: string;
+}): Promise<string> {
+  // Meta uses multipart/form-data for media upload
+  const formData = new FormData();
+  const blob = new Blob([params.buffer], { type: params.mimeType });
+  formData.append("file", blob, "media");
+  formData.append("messaging_product", "whatsapp");
+  formData.append("type", params.mimeType.startsWith("image/") ? "image" : 
+                  params.mimeType.startsWith("video/") ? "video" :
+                  params.mimeType.startsWith("audio/") ? "audio" : "document");
+
+  const response = await fetch(
+    `https://graph.facebook.com/v18.0/${params.phoneNumberId}/media`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+      body: formData as any,
+    }
+  );
+
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(`Failed to upload media to Meta: ${response.status} - ${error.error?.message}`);
+  }
+
+  const result = await response.json();
+  return result.id;
+}
