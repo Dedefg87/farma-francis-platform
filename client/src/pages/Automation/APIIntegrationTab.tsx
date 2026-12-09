@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Loader2, Check, X, Phone, Instagram, Zap, QrCode, Send, FileText, Wifi, AlertTriangle, Shield, RefreshCw } from "lucide-react";
+import { Loader2, Check, X, Phone, Instagram, Zap, QrCode, Send, FileText, Wifi, AlertTriangle, Shield, RefreshCw, Plus } from "lucide-react";
 import QrCodeModal from "@/components/QrCodeModal";
 
 interface APIIntegrationTabProps {
