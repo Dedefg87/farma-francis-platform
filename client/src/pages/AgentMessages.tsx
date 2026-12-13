@@ -688,6 +688,8 @@ export default function AgentMessages() {
         id: msg.id,
         fileUrl: msg.fileUrl!,
         fileName: msg.fileName,
+        fileType: msg.fileType,
+        fileSize: msg.fileSize,
       }));
   }, [messages]);
 

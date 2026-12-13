@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw, Download, X, Maximize2, Minimize2 } from "lucide-react";
-import { getImageSrc } from "@/utils/image-url";
 
 interface ImageItem {
   id: number;
   fileUrl: string;
   fileName?: string | null;
+  fileType?: string | null;
+  fileSize?: number | null;
 }
 
 interface ImageLightboxProps {
@@ -13,6 +14,43 @@ interface ImageLightboxProps {
   onOpenChange: (open: boolean) => void;
   images: ImageItem[];
   initialIndex?: number;
+}
+
+// Helper para obter URL de mídia (usa R2 público ou proxy) - mesma lógica do MessageMedia
+function getMediaSrc(url: string | null, messageId?: number): string {
+  if (!url) return "";
+
+  // Se já for data URL, retornar direto
+  if (url.startsWith?.("data:")) {
+    return url;
+  }
+
+  // Se for URL absoluta (http/https)
+  if (url.startsWith?.("http")) {
+    // Se for do R2 (Cloudflare), usar como está (já é pública)
+    if (url.includes(".r2.") || url.includes("r2.dev") || url.includes("r2.cloudflarestorage.com")) {
+      return url;
+    }
+    // Se for do WhatsApp CDN, usar proxy para autenticação
+    if (url.includes("whatsapp.net") || url.includes("whatsapp.com")) {
+      if (messageId) {
+        return `/api/media/${messageId}`;
+      }
+      return url; // fallback sem messageId
+    }
+    // Outras URLs absolutas (nosso próprio domínio, etc.) - retornar direto
+    return url;
+  }
+
+  // Se for caminho absoluto do nosso servidor (começa com /) - retornar direto
+  if (url.startsWith?.("/")) {
+    return url;
+  }
+
+  // Se for caminho relativo (ex: "evolution-api/..."), usar PUBLIC_R2_URL
+  const r2Base = import.meta.env.VITE_PUBLIC_R2_URL || "https://pub-33c481f0a9e94adb8870472308f49471.r2.dev";
+  const cleanUrl = url.replace(/^\//, "");
+  return `${r2Base.replace(/\/$/, "")}/${cleanUrl}`;
 }
 
 function round2(n: number): number {
@@ -45,7 +83,7 @@ export function ImageLightbox({
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
 
   const currentImage = images[index];
-  const imageSrc = currentImage ? getImageSrc(currentImage.fileUrl, currentImage.id) : "";
+  const imageSrc = currentImage ? getMediaSrc(currentImage.fileUrl, currentImage.id) : "";
 
   useEffect(() => {
     setZoom(1);
@@ -314,7 +352,7 @@ export function ImageLightbox({
                 }
                 aria-label={"Ir para imagem " + String(i + 1)}
               >
-                <img src={getImageSrc(img.fileUrl, img.id)} alt={"Miniatura " + String(i + 1)} className="w-full h-full object-cover" />
+                <img src={getMediaSrc(img.fileUrl, img.id)} alt={"Miniatura " + String(i + 1)} className="w-full h-full object-cover" />
               </button>
             ))}
           </div>

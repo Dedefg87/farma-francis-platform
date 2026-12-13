@@ -79,13 +79,13 @@ export default function Messages() {
   const [internalMessageInput, setInternalMessageInput] = useState("");
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  const [lightboxImages, setLightboxImages] = useState<Array<{ id: number; fileUrl: string; fileName?: string | null }>>([]);
+  const [lightboxImages, setLightboxImages] = useState<Array<{ id: number; fileUrl: string; fileName?: string | null; fileType?: string | null; fileSize?: number | null }>>([]);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
 
-  const handleImageClick = (url: string, msgId?: string | number) => {
-    setLightboxImages([{ id: Number(msgId) || 0, fileUrl: url }]);
+  const handleImageClick = (url: string, msgId?: string | number, fileType?: string | null, fileSize?: number | null) => {
+    setLightboxImages([{ id: Number(msgId) || 0, fileUrl: url, fileType, fileSize }]);
     setLightboxIndex(0);
     setLightboxOpen(true);
   };
@@ -952,7 +952,7 @@ export default function Messages() {
                                       fileName={msg.fileName}
                                       fileSize={msg.fileSize}
                                       messageId={msg.id}
-                                      onImageClick={() => handleImageClick(msg.fileUrl!, msg.id)}
+                                      onImageClick={() => handleImageClick(msg.fileUrl!, msg.id, msg.fileType, msg.fileSize)}
                                       onDocumentClick={(url) => {
                                         window.open(url, "_blank", "noopener,noreferrer");
                                       }}
