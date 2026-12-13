@@ -2553,46 +2553,66 @@ async function processEvolutionWebhook(body: unknown) {
                                                           }
                                                         }
         const mimeType = parsed.mimeType;
-       
+        
                 // 🎯 DOWNLOAD DE MÍDIA DO WHATSAPP CDN (COM VALIDAÇÃO ROBUSTA)
-                if (parsed.needsDownload && parsed.rawUrl && !mediaUrl) {
+                // Trigger download quando: precisa download E não tem mediaUrl E (tem rawUrl OU tem mediaKey/directPath)
+                const shouldDownloadMedia = parsed.needsDownload && !mediaUrl && (parsed.rawUrl || parsed.mediaKey || parsed.directPath);
+                if (shouldDownloadMedia) {
                   try {
                     const { downloadWhatsAppMediaFromEvolution, downloadGenericMedia, isWhatsAppCdnUrl } = await import("./services/evolution-download");
                     const { uploadToR2 } = await import("./r2-client");
-            
-                    const isWhatsAppCdn = isWhatsAppCdnUrl(parsed.rawUrl);
+              
+                    // Se não tem rawUrl mas tem mediaKey/directPath, usar messageKey para download
+                    const downloadUrl = parsed.rawUrl || "";
+                    const isWhatsAppCdn = downloadUrl ? isWhatsAppCdnUrl(downloadUrl) : false;
                     // 🔧 FIX LID: caminhos internos da Evolution (evolution-api/... ou relativo) tambem
                     // devem ser baixados via getBase64FromMediaMessage — a Evolution resolve o proprio
                     // caminho local e usa mediaKey para descriptografar. Plain fetch so funciona p/ HTTP absoluto.
-                    const isInternalEvolutionPath = !isWhatsAppCdn && (
-                      parsed.rawUrl.startsWith("evolution-api/") ||
-                      !/^https?:///i.test(parsed.rawUrl)
+                    const isInternalEvolutionPath = !isWhatsAppCdn && downloadUrl && (
+                      downloadUrl.startsWith("evolution-api/") ||
+                      !/^https?:///i.test(downloadUrl)
                     );
                     let mediaBuffer: Buffer | null = null;
                     let detectedMime = parsed.mimeType || "image/jpeg";
 
-                    if (isWhatsAppCdn || isInternalEvolutionPath) {
-                      // Use Evolution API proxy for WhatsApp CDN URLs (story replies)
-                      mediaBuffer = await downloadWhatsAppMediaFromEvolution({
-                        url: parsed.rawUrl,
-                        messageKey: { id: messageId, remoteJid, fromMe: false },
-                        ...(parsed as any).mediaKey && { mediaKey: String((parsed as any).mediaKey) },
-                        ...(parsed as any).directPath && { directPath: String((parsed as any).directPath) },
-                        instanceName: ((body as any)?.instance) || ((body as any)?.data?.instance) || undefined,
-                      });
-                    } else {
+                    // [PERF] Timeout de 5s para download de mídia (evita bloquear webhook)
+                    const downloadWithTimeout = async <T,>(promise: Promise<T>, ms = 5000): Promise<T | null> => {
+                      return Promise.race([
+                        promise,
+                        new Promise<null>((_, reject) => setTimeout(() => reject(new Error("Download timeout")), ms))
+                      ]).catch(() => null);
+                    };
+
+                    if (isWhatsAppCdn || isInternalEvolutionPath || parsed.mediaKey || parsed.directPath) {
+                      // Use Evolution API proxy for WhatsApp CDN URLs ou mediaKey/directPath
+                      mediaBuffer = await downloadWithTimeout(
+                        downloadWhatsAppMediaFromEvolution({
+                          url: downloadUrl,
+                          messageKey: { id: messageId, remoteJid, fromMe: false },
+                          ...(parsed.mediaKey && { mediaKey: String(parsed.mediaKey) }),
+                          ...(parsed.directPath && { directPath: String(parsed.directPath) }),
+                          instanceName: ((body as any)?.instance) || ((body as any)?.data?.instance) || undefined,
+                        }),
+                        5000
+                      );
+                    } else if (downloadUrl) {
                       // Standard download for other URLs (Instagram, etc.) - com validação completa
                       const { downloadWithValidation } = await import("./services/media-validator");
-                      const validated = await downloadWithValidation(parsed.rawUrl, { 
-                        expectedMimeType: parsed.mimeType || undefined,
-                        maxRetries: 3,
-                      });
-                      mediaBuffer = validated.buffer;
-                      detectedMime = validated.mimeType;
+                      const validated = await downloadWithTimeout(
+                        downloadWithValidation(downloadUrl, { 
+                          expectedMimeType: parsed.mimeType || undefined,
+                          maxRetries: 3,
+                        }),
+                        5000
+                      );
+                      if (validated) {
+                        mediaBuffer = validated.buffer;
+                        detectedMime = validated.mimeType;
+                      }
                     }
-            
+              
                     if (mediaBuffer) {
-                      const fileName = parsed.fileName || parsed.rawUrl.split("/").pop() || "whatsapp-media";
+                      const fileName = parsed.fileName || (downloadUrl ? downloadUrl.split("/").pop() : "whatsapp-media") || "whatsapp-media";
                       const uploadResult = await uploadToR2(mediaBuffer, fileName, detectedMime);
                       mediaUrl = cleanR2Url(uploadResult.url);
                       console.log("[Evolution] ✅ Mídia validada e upada para R2:", { url: mediaUrl, etag: uploadResult.etag, size: uploadResult.size });
@@ -2619,6 +2639,14 @@ async function processEvolutionWebhook(body: unknown) {
           let fromMeMediaUrl = mediaUrl || null;
           let isThumbnail = false;
           
+          // [PERF] Helper de timeout para downloads
+          const downloadWithTimeout = async <T,>(promise: Promise<T>, ms = 5000): Promise<T | null> => {
+            return Promise.race([
+              promise,
+              new Promise<null>((_, reject) => setTimeout(() => reject(new Error("Download timeout")), ms))
+            ]).catch(() => null);
+          };
+          
           // Tentar baixar mídia para mensagens fromMe (outbound)
           if (
             !fromMeMediaUrl &&
@@ -2635,13 +2663,16 @@ async function processEvolutionWebhook(body: unknown) {
               let mediaBuffer: Buffer | null = null;
               let detectedMime = parsed.mimeType || 'application/octet-stream';
               
-              mediaBuffer = await downloadWhatsAppMediaFromEvolution({
-                url: rawUrl || "",
-                messageKey: { id: messageId, remoteJid, fromMe: true },
-                ...(mediaKey && { mediaKey: String(mediaKey) }),
-                ...(directPath && { directPath: String(directPath) }),
-                instanceName: ((body as any)?.instance) || ((body as any)?.data?.instance) || undefined,
-              });
+              mediaBuffer = await downloadWithTimeout(
+                downloadWhatsAppMediaFromEvolution({
+                  url: rawUrl || "",
+                  messageKey: { id: messageId, remoteJid, fromMe: true },
+                  ...(mediaKey && { mediaKey: String(mediaKey) }),
+                  ...(directPath && { directPath: String(directPath) }),
+                  instanceName: ((body as any)?.instance) || ((body as any)?.data?.instance) || undefined,
+                }),
+                5000
+              );
               
               // ESTRATÉGIA 2: Se não funcionou, tentar downloadStoryMedia (para stories enviados por nós)
               if (!mediaBuffer && quotedMessage) {
@@ -2649,11 +2680,14 @@ async function processEvolutionWebhook(body: unknown) {
                 const { downloadStoryMedia } = await import("./services/evolution-download");
                 
                 const contextInfo = data?.contextInfo || data?.message?.contextInfo || {};
-                const result = await downloadStoryMedia({
-                  stanzaId: contextInfo.stanzaId || messageId,
-                  participant: contextInfo.participant || data?.key?.participant || '',
-                  quotedMessage: quotedMessage,
-                }, messageId, data.instance || 'Meu');
+                const result = await downloadWithTimeout(
+                  downloadStoryMedia({
+                    stanzaId: contextInfo.stanzaId || messageId,
+                    participant: contextInfo.participant || data?.key?.participant || '',
+                    quotedMessage: quotedMessage,
+                  }, messageId, data.instance || 'Meu'),
+                5000
+                );
                 
                 if (result) {
                   mediaBuffer = result.buffer;
@@ -2729,6 +2763,7 @@ async function processEvolutionWebhook(body: unknown) {
           }
           // Se for mensagem enviada pelo agente via celular, enfileirar para processamento assíncrono
           try {
+            const instanceName = ((body as any)?.instance) || ((body as any)?.data?.instance) || null;
             enqueueMobileSyncJob({
               remoteJid: remoteJid,
               messageId: messageId,
@@ -2740,6 +2775,9 @@ async function processEvolutionWebhook(body: unknown) {
               messageTimestamp: messageTimestamp,
               fileName: parsed.fileName || null,
               fromMe: true,
+              instanceName,
+              mediaKey: parsed.mediaKey || null,
+              directPath: parsed.directPath || null,
             });
           } catch (e) {
             // Erro ao enfileirar (raro), ignora silenciosamente
@@ -2753,6 +2791,7 @@ async function processEvolutionWebhook(body: unknown) {
             if (existingOutbound) {
               console.log("[Evolution Webhook] ✅ Outbound already exists in conversation_messages, skipping:", messageId);
             } else {
+              const instanceName = ((body as any)?.instance) || ((body as any)?.data?.instance) || null;
               await ingestOutboundConversationMessage({
                 provider: "whatsapp",
                 toNumber: fromNumber,
@@ -2766,6 +2805,7 @@ async function processEvolutionWebhook(body: unknown) {
                 fileName: parsed.fileName || null,
                 fileSize: parsed.fileSize || null,
                 externalId: messageId,
+                instanceName, // [FIX] Roteamento por instância
                 createdAt: new Date(messageTimestamp * 1000),
               });
               console.log("[Evolution Webhook] ✅ Outbound message ingested:", messageId);

@@ -1007,6 +1007,7 @@ export async function ingestOutboundConversationMessage(message: {
       channel: message.provider || "whatsapp",
       status: "open",
       assignedTo: message.fromUserId || null,
+      instanceName: message.instanceName || null, // [FIX] Salvar instanceName na conversa
     }).returning();
     found = { conversationId: newConv.id };
   }
@@ -1025,6 +1026,7 @@ export async function ingestOutboundConversationMessage(message: {
       openedAt: message.createdAt || new Date(),
       lastMessageAt: message.createdAt || new Date(),
       unreadCount: 0,
+      instanceName: message.instanceName || null, // [FIX] Salvar instanceName na conversa
     });
     conversationId = newConv.id;
   }

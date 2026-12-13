@@ -22,6 +22,9 @@ interface MobileSyncJob {
   messageTimestamp: number;
   fileName?: string | null;
   fromMe?: boolean; // true = mensagem enviada pelo próprio WhatsApp/atendente (não é inbound)
+  instanceName?: string | null; // Instância Evolution que enviou a mensagem (roteamento multi-instância)
+  mediaKey?: string | null; // Chave de mídia para download autenticado (quando não há URL)
+  directPath?: string | null; // Caminho direto para download autenticado
 }
 
 // Fila simples em memória (Railway roda instância única)
@@ -138,24 +141,30 @@ async function processMobileSyncJob(job: MobileSyncJob) {
   const customerRecord = customer[0];
 
     // Buscar conversa aberta/assigned/recentemente fechada para este cliente
+  // [FIX] Filtrar por instanceName se fornecido (multi-instância)
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const conversationConditions = [
+    eq(conversations.customerId, customerRecord.id),
+    eq(conversations.channel, "whatsapp"),
+    or(
+      eq(conversations.status, "open"),
+      eq(conversations.status, "assigned"),
+      and(
+        eq(conversations.status, "closed"),
+        gte(conversations.closedAt, thirtyDaysAgo)
+      )
+    )
+  ];
+  
+  // Se temos instanceName, filtrar por ela para roteamento correto
+  if (job.instanceName) {
+    conversationConditions.push(eq(conversations.instanceName, job.instanceName));
+  }
+  
   const [conv] = await db
     .select()
     .from(conversations)
-    .where(
-      and(
-        eq(conversations.customerId, customerRecord.id),
-        eq(conversations.channel, "whatsapp"),
-        or(
-          eq(conversations.status, "open"),
-          eq(conversations.status, "assigned"),
-          and(
-            eq(conversations.status, "closed"),
-            gte(conversations.closedAt, thirtyDaysAgo)
-          )
-        )
-      )
-    )
+    .where(and(...conversationConditions))
     .orderBy(desc(conversations.lastMessageAt))
     .limit(1);
 
@@ -228,7 +237,7 @@ async function processMobileSyncJob(job: MobileSyncJob) {
 
   // Ignorar reações (não são mensagens — são processadas separadamente pelo endpoint /api/messages/react)
   if (job.messageType === "reaction" || job.messageType === "reaction_message") {
-    console.log("[MobileSync] Ignorando job de reação (não é mensagem):", job.id, "emoji:", job.messageText || job.reaction);
+    console.log("[MobileSync] Ignorando job de reação (não é mensagem):", job.id, "emoji:", job.messageText);
     return;
   }
 
@@ -264,7 +273,12 @@ async function processMobileSyncJob(job: MobileSyncJob) {
       remoteJid: job.remoteJid,
       createdAt: new Date(job.messageTimestamp * 1000),
     });
-    messageDbId = insertResult.insertId as number;
+    // MySQL: insertId está em insertResult[0].insertId
+    messageDbId = (insertResult as any)?.[0]?.insertId ?? (insertResult as any)?.insertId ?? 0;
+    if (!messageDbId) {
+      console.error("[MobileSync] insertId undefined after message insert");
+      return;
+    }
   } catch (err: unknown) {
     const anyErr = err as any;
     const causeMsg = String(anyErr?.cause?.message || anyErr?.message || "");
@@ -276,16 +290,19 @@ async function processMobileSyncJob(job: MobileSyncJob) {
     throw err;
   }
 
-  // Se houver mídia com URL temporária do WhatsApp, baixar via Evolution API e subir para R2
-  const shouldDownloadMedia =
-    job.mediaUrl &&
-    job.messageId &&
-    (job.mediaUrl.includes("mmg.whatsapp.net") || 
-     job.mediaUrl.includes("pps.whatsapp.net") ||
-     job.mediaUrl.includes("whatsapp.net") ||
-     job.mediaUrl.includes("whatsapp.com"));
-  
-  if (shouldDownloadMedia) {
+  // Se houver mídia com URL temporária do WhatsApp OU mediaKey/directPath (sem URL), baixar via Evolution API e subir para R2
+  const hasMediaToDownload = job.messageId && (
+    (job.mediaUrl && (
+      job.mediaUrl.includes("mmg.whatsapp.net") || 
+      job.mediaUrl.includes("pps.whatsapp.net") ||
+      job.mediaUrl.includes("whatsapp.net") ||
+      job.mediaUrl.includes("whatsapp.com")
+    )) ||
+    // Também baixar se não tem URL mas tem mediaKey/directPath (comum em mensagens fromMe)
+    (!job.mediaUrl && (job.mediaKey || job.directPath))
+  );
+   
+  if (hasMediaToDownload) {
     try {
       console.log("[MobileSync][S3] Triggering Evolution download for R2 upload, messageId:", job.messageId);
       const dbForUpload = await getDb();
@@ -304,58 +321,41 @@ async function processMobileSyncJob(job: MobileSyncJob) {
             : configRecord.config;
 
         const normalizedUrl = (configData.apiUrl as string).replace(/\/$/, "");
-        const instanceName = configData.instanceName as string;
+        // [FIX] Usar instanceName do job (rota correta) em vez da config padrão
+        const instanceName = job.instanceName || configData.instanceName as string;
         
-        // Usar endpoint que retorna bytes brutos (não JSON)
-        const downloadUrl = `${normalizedUrl}/message/download/${instanceName}/${job.messageId}`;
+        // Usar downloadWhatsAppMediaFromEvolution que suporta mediaKey/directPath
+        const { downloadWhatsAppMediaFromEvolution } = await import('../services/evolution-download.js');
+        const { uploadToR2 } = await import('../r2-client.js');
         
-        const response = await fetch(downloadUrl, {
-          headers: {
-            apikey: configData.apiKey,
-          },
-          signal: AbortSignal.timeout(30000),
+        const mediaBuffer = await downloadWhatsAppMediaFromEvolution({
+          url: job.mediaUrl || "",
+          messageKey: { id: job.messageId, remoteJid: job.remoteJid, fromMe: true },
+          mediaKey: job.mediaKey || undefined,
+          directPath: job.directPath || undefined,
+          instanceName,
         });
-
-        if (response.ok) {
-          // Verificar content-type para saber se é bytes ou JSON
-          const contentType = response.headers.get('content-type') || '';
+        
+        if (mediaBuffer && mediaBuffer.length > 100) {
+          const mime = job.mimeType || 'application/octet-stream';
+          const ext = mime.split('/')[1] || 'bin';
+          const fileName = job.fileName || `media-${Date.now()}.${ext}`;
           
-          if (contentType.includes('image') || contentType.includes('audio') || 
-              contentType.includes('video') || contentType.includes('octet-stream')) {
-            // Resposta é bytes brutos - fazer upload direto para R2
-            const buffer = await response.arrayBuffer();
-            const bufferData = Buffer.from(buffer);
+          const r2Key = `evolution-api/${fileName}`;
+          const uploadResult = await uploadToR2(mediaBuffer, r2Key, mime);
+          
+          if (uploadResult?.url) {
+            console.log("[MobileSync][S3] ✅ Uploaded to R2:", uploadResult.url);
             
-            if (bufferData.length > 100) {
-              // Fazer upload para R2
-              const mime = contentType.split(';')[0]; // image/jpeg, audio/ogg, etc
-              const ext = mime.split('/')[1] || 'bin';
-              const fileName = `media-${Date.now()}.${ext}`;
-              
-              const r2Key = `evolution-api/${fileName}`;
-              
-              // Import dinâmico do módulo R2
-              const { uploadToR2 } = await import('./r2-client.js');
-              const r2Url = await uploadToR2(bufferData, r2Key, mime);
-              
-              if (r2Url) {
-                console.log("[MobileSync][S3] ✅ Uploaded to R2:", r2Url);
-                
-                await dbForUpload
-                  .update(conversationMessages)
-                  .set({ fileUrl: r2Url, fileType: mime })
-                  .where(eq(conversationMessages.id, messageDbId));
-                
-                console.log("[MobileSync][S3] ✅ Message updated with R2 URL");
-              }
-            }
-          } else {
-            // Resposta é JSON - log de erro
-            const data = await response.json();
-            console.log("[MobileSync][S3] ❌ Unexpected JSON response:", data);
+            await dbForUpload
+              .update(conversationMessages)
+              .set({ fileUrl: uploadResult.url, fileType: mime })
+              .where(eq(conversationMessages.id, messageDbId));
+            
+            console.log("[MobileSync][S3] ✅ Message updated with R2 URL");
           }
         } else {
-          console.log("[MobileSync][S3] ❌ Download failed:", response.status, response.statusText);
+          console.log("[MobileSync][S3] ⚠️ Download returned empty buffer");
         }
       }
     } catch (error) {
@@ -385,15 +385,19 @@ async function processMobileSyncJob(job: MobileSyncJob) {
       .limit(1);
 
     if (insertedMessage && insertedMessage.id) {
-      sseManager.emitToUser(updatedConv.assignedTo, EVENTS.MESSAGE_CREATED, {
-        messageId: insertedMessage.id,
-        conversationId,
-        senderId: null,
-        senderType: "agent",
-        content,
-        fileUrl: job.mediaUrl || null,
-        fileType: job.messageType || null,
-        createdAt: new Date(job.messageTimestamp * 1000).toISOString(),
+      sseManager.emitToUser(String(updatedConv.assignedTo), {
+        type: EVENTS.MESSAGE_NEW,
+        data: {
+          messageId: insertedMessage.id,
+          conversationId,
+          senderId: null,
+          senderType: "agent",
+          content,
+          fileUrl: job.mediaUrl || null,
+          fileType: job.messageType || null,
+          createdAt: new Date(job.messageTimestamp * 1000).toISOString(),
+        },
+        timestamp: Date.now(),
       });
     }
   }
